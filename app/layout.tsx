@@ -22,10 +22,56 @@ const instrumentSerif = Instrument_Serif({
 })
 
 export const metadata: Metadata = {
-  title: "Lanark - Agentic on-chain marketplace",
+  title: "LANARK — Agentic Commerce on Celo",
   description:
-    "Browse a real product catalog, place offers in plain English, and let an autonomous agent settle every trade in USDm on Celo.",
-  generator: "v0.app",
+    "The trustless execution layer for agentic commerce. Autonomous AI agents coordinate negotiation, payment authorization, and verifiable on-chain settlement on Celo.",
+  other: {
+    "talentapp:project_verification":
+      "72c706244496b25b512415e71abdc1b898ce593a41fc7b548c647b37127f242ae655d270ee26dbb84cd6dca43e9be965280070b46677150b91ab389d7e8aaa69",
+  },
+  applicationName: "LANARK",
+  metadataBase: new URL("https://lanark-marketplace-agentic.vercel.app"),
+  authors: [
+    {
+      name: "Jhonny Pimiento",
+    },
+  ],
+  creator: "Jhonny Pimiento",
+    publisher: "LANARK",
+  openGraph: {
+    title: "LANARK — Agentic Commerce on Celo",
+    description:
+      "The execution layer for agentic commerce powered by autonomous AI agents and verifiable on-chain settlement.",
+    url: "https://lanark-marketplace-agentic.vercel.app",
+    siteName: "LANARK",
+    locale: "en_US",
+    type: "website",
+    images: [
+      {
+        url: "/opengraph-image.png",
+        width: 1200,
+        height: 630,
+        alt: "LANARK",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    images: ["/opengraph-image.png"],
+    title: "LANARK",
+    description:
+      "The execution layer for agentic commerce.",
+  },
+  keywords: [
+  "Agentic Commerce",
+  "Marketplace",
+  "Celo",
+  "AI Agents",
+  "On-chain Settlement",
+  "Web3",
+  "x402",
+  "Autonomous Commerce",
+  ]
 }
 
 export const viewport: Viewport = {
