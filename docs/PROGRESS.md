@@ -68,3 +68,105 @@ ls -la docs/REPO_FACTS.md && grep -n "^## " docs/REPO_FACTS.md
 460:## (f) Auth & SIWE Stack (`lib/auth/`, `lib/reown/`, `app/api/auth/`, `components/auth/`, `app/actions/auth.ts`)
 528:## (g) Dependencies (`package.json`) & Notification Provider (`lib/notify/`)
 ```
+
+## T0.4 — 2026-10-16T16:23:25-05:00
+
+### Command (Baseline before `T0.4` vs After `T0.4`)
+```bash
+npx tsc --noEmit
+grep -rnE "(@ts-ignore|@ts-expect-error|: any\b|as any\b)" components/ui/calendar.tsx components/ui/chart.tsx components/ui/resizable.tsx || echo "0 forbidden type suppressions in components/ui/{calendar,chart,resizable}.tsx"
+```
+
+### Raw Output (Before `T0.4` — 11 errors in `calendar.tsx`, `chart.tsx`, `resizable.tsx`, 12 total)
+```text
+components/ui/calendar.tsx:87:9 - error TS2353: Object literal may only specify known properties, and 'table' does not exist in type 'Partial<ClassNames>'.
+
+87         table: 'w-full border-collapse',
+           ~~~~~
+
+  node_modules/react-day-picker/dist/esm/types/props.d.ts:44:5
+    44     classNames?: Partial<ClassNames>;
+           ~~~~~~~~~~
+    The expected type comes from property 'classNames' which is declared here on type 'IntrinsicAttributes & DayPickerProps'
+
+components/ui/chart.tsx:109:3 - error TS2339: Property 'payload' does not exist on type 'Omit<Props<ValueType, NameType>, PropertiesReadFromContext> & { active?: boolean | undefined; allowEscapeViewBox?: AllowInDimension | undefined; ... 24 more ...; wrapperStyle?: CSSProperties | undefined; } & ClassAttributes<...> & HTMLAttributes<...> & { ...; }'.
+
+109   payload,
+      ~~~~~~~
+
+components/ui/chart.tsx:114:3 - error TS2339: Property 'label' does not exist on type 'Omit<Props<ValueType, NameType>, PropertiesReadFromContext> & { active?: boolean | undefined; allowEscapeViewBox?: AllowInDimension | undefined; ... 24 more ...; wrapperStyle?: CSSProperties | undefined; } & ClassAttributes<...> & HTMLAttributes<...> & { ...; }'.
+
+114   label,
+      ~~~~~
+
+components/ui/chart.tsx:182:23 - error TS7006: Parameter 'item' implicitly has an 'any' type.
+
+182         {payload.map((item, index) => {
+                          ~~~~
+
+components/ui/chart.tsx:182:29 - error TS7006: Parameter 'index' implicitly has an 'any' type.
+
+182         {payload.map((item, index) => {
+                                ~~~~~
+
+components/ui/chart.tsx:260:39 - error TS2344: Type '"payload" | "verticalAlign"' does not satisfy the constraint '"string" | "k" | "name" | "path" | "origin" | "role" | "d" | "r" | "x" | "y" | "z" | "filter" | "fill" | "values" | "type" | "children" | "min" | "max" | "id" | "from" | "nonce" | "to" | ... 428 more ... | "onBBoxUpdate"'.
+  Type '"payload"' is not assignable to type '"string" | "k" | "name" | "path" | "origin" | "role" | "d" | "r" | "x" | "y" | "z" | "filter" | "fill" | "values" | "type" | "children" | "min" | "max" | "id" | "from" | "nonce" | "to" | ... 428 more ... | "onBBoxUpdate"'.
+
+260   Pick<RechartsPrimitive.LegendProps, 'payload' | 'verticalAlign'> & {
+                                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+components/ui/chart.tsx:266:17 - error TS2339: Property 'length' does not exist on type '{}'.
+
+266   if (!payload?.length) {
+                    ~~~~~~
+
+components/ui/chart.tsx:278:16 - error TS2339: Property 'map' does not exist on type '{}'.
+
+278       {payload.map((item) => {
+                   ~~~
+
+components/ui/chart.tsx:278:21 - error TS7006: Parameter 'item' implicitly has an 'any' type.
+
+278       {payload.map((item) => {
+                        ~~~~
+
+components/ui/resizable.tsx:6:3 - error TS2724: '"react-resizable-panels"' has no exported member named 'PanelGroup'. Did you mean 'PanelProps'?
+
+6   PanelGroup,
+    ~~~~~~~~~~
+
+components/ui/resizable.tsx:8:3 - error TS2305: Module '"react-resizable-panels"' has no exported member 'PanelResizeHandle'.
+
+8   PanelResizeHandle,
+    ~~~~~~~~~~~~~~~~~
+
+pricing.ts:12:27 - error TS2307: Cannot find module './celo' or its corresponding type declarations.
+
+12 import { cusdToWei } from "./celo"
+                             ~~~~~~~~
+
+
+Found 12 errors in 4 files.
+
+Errors  Files
+     1  components/ui/calendar.tsx:87
+     8  components/ui/chart.tsx:109
+     2  components/ui/resizable.tsx:6
+     1  pricing.ts:12
+```
+
+### Raw Output (After `T0.4` — 0 errors in `calendar.tsx`, `chart.tsx`, `resizable.tsx`)
+```text
+pricing.ts:12:27 - error TS2307: Cannot find module './celo' or its corresponding type declarations.
+
+12 import { cusdToWei } from "./celo"
+                             ~~~~~~~~
+
+
+Found 1 error in pricing.ts:12
+0 forbidden type suppressions in components/ui/{calendar,chart,resizable}.tsx
+```
+
+### Out-of-Scope & Decision Notes (`lanark-core.md` §7.5 & `[DECISION D2]`)
+1. **Orphan root `pricing.ts` (`pricing.ts:12:27`)**: `/pricing.ts` is an untracked/accidental root copy of `lib/pricing.ts` committed in `bb1157b` (`import { cusdToWei } from "./celo"` fails at root because `celo.ts` lives in `lib/celo.ts`). Per `lanark-core.md` §7.5 (`Touch` lock), `/pricing.ts` was not modified or deleted in `T0.4`; flagged for human confirmation to `git rm pricing.ts`.
+2. **`[DECISION D2]` Verification**: `TRADE_CONTRACT` (`0xF09F1c183dBe05b3333d5a093bB4712F8383c71B`) is an EIP-1167 minimal proxy clone delegating to `LanarkEscrow` (`0x5c132fa52d2938d33cc8c49b736696267112bb23`), which **does** expose `release()` (`0x86d1a69f`) and emits `Released(bytes32 indexed orderRef, address indexed seller, uint256 sellerAmount, uint256 feeAmount)`. Therefore, `settled` has a true on-chain verification path via `Released` / `State.Released (2)`.
