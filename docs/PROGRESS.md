@@ -49,3 +49,22 @@ ls -la docs/CHAIN_FACTS.md && grep -n -E "42220|USDm|0xF09F1c183dBe05b3333d5a093
 120:cast receipt 0x9cc7421cf32a03ee8606462b6e62b9dbfd08c783aa314608bc68a24037091797 --rpc-url https://forno.celo.org
 203:  transactionHash: 0x9673bc224099eed036bfd55d44a1de87612f6e48feffdedfa54f4974889a587e
 ```
+
+## T0.3 — 2026-10-16T16:22:45-05:00
+
+### Command
+```bash
+ls -la docs/REPO_FACTS.md && grep -n "^## " docs/REPO_FACTS.md
+```
+
+### Raw Output
+```text
+-rw-r--r-- 1 jonesh jonesh 66695 Oct 16 16:14 docs/REPO_FACTS.md
+8:## (a) SQL Schema & Migrations (`sql/`)
+252:## (b) Order & Offer Lifecycle (`app/actions/`)
+314:## (c) Settlement Module (`lib/settlement/`)
+364:## (d) Chain, Token & Pricing Configuration (`lib/celo.ts`, `lib/format.ts`, `lib/pricing.ts`, `lib/currency.ts`)
+420:## (e) AI Agent Tools & Chat Route (`lib/agent/tools.ts`, `app/api/chat/route.ts`)
+460:## (f) Auth & SIWE Stack (`lib/auth/`, `lib/reown/`, `app/api/auth/`, `components/auth/`, `app/actions/auth.ts`)
+528:## (g) Dependencies (`package.json`) & Notification Provider (`lib/notify/`)
+```
