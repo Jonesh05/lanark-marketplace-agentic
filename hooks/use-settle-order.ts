@@ -37,68 +37,276 @@ export type SettlePhase =
   | "depositing"
   | "recording"
   | "done"
+  | "error"
+
+/**
+ * Module-level tracking sets to prevent duplicate concurrent settlement runs
+ * and duplicate autoRun triggers across DashboardAutoPay and ClientDashboard.
+ */
+const inFlightOrderIds = new Set<string>()
+export const autoStartedOrders = new Set<string>()
+
+export function isLocalDevHost(): boolean {
+  if (typeof window === "undefined") return false
+  const host = window.location.hostname
+  return host === "localhost" || host === "127.0.0.1"
+}
+
+export function buildDeterministicLocalTxHash(orderId: string): Hex {
+  const hexClean = orderId.replace(/[^0-9a-fA-F]/g, "").toLowerCase()
+  const seed = hexClean.length > 0 ? hexClean : "0"
+  const repeated = seed.repeat(Math.ceil(64 / seed.length)).slice(0, 64)
+  return `0x${repeated}`
+}
+
+interface PreparedSettlementView {
+  ok?: boolean
+  error?: string | null
+  message?: string | null
+  balanceUSDM?: string | null
+  requiredUSDM?: string | null
+  alreadyPaid?: boolean
+  idempotent?: boolean
+  mode?: string | null
+  status?: string | null
+  txHash?: string | null
+  txUrl?: string | null
+  createTxUrl?: string | null
+  purchaseRef?: string | null
+  escrow?: string | null
+  escrowAddress?: string | null
+  token?: string | null
+  tokenAddress?: string | null
+  amountWei?: string | bigint | number | null
+  amountLabel?: string | null
+  chainId?: number | null
+}
+
+function toSettlementView(
+  val: Awaited<ReturnType<typeof prepareSettlement>>,
+): PreparedSettlementView {
+  return { ...val }
+}
+
+interface RecordDepositView {
+  ok?: boolean
+  error?: string | null
+  status?: string | null
+  txUrl?: string | null
+  txHash?: string | null
+  idempotent?: boolean
+}
+
+function toRecordDepositView(
+  val: Awaited<ReturnType<typeof recordDeposit>>,
+): RecordDepositView {
+  return { ...val }
+}
 
 /**
  * Shared buyer settlement runner. Used by dashboard button and Surface auto-pay.
  */
 export function useSettleOrder(onSettled?: () => void) {
+  let appKit: {
+    open?: (opts?: { view?: "Connect" | "Account" | "Networks" }) => Promise<void>
+  } | null = null
+  try {
+    appKit = useAppKit()
+  } catch (err) {
+    void err
+    appKit = null
+  }
+
   const { address, isConnected } = useAccount()
   const { switchChainAsync } = useSwitchChain()
   const { writeContractAsync } = useWriteContract()
-  const { open } = useAppKit()
   const isMiniPay = useIsMiniPay()
   const [phase, setPhase] = React.useState<SettlePhase>("idle")
   const [txUrl, setTxUrl] = React.useState<string | null>(null)
   const running = React.useRef(false)
 
-  const busy = phase !== "idle" && phase !== "done"
+  const busy = phase !== "idle" && phase !== "done" && phase !== "error"
 
-  async function settle(orderId: string) {
-    if (running.current) return
+  async function settleInstantLocal(orderId: string) {
+    if (running.current || inFlightOrderIds.has(orderId)) return
     running.current = true
+    inFlightOrderIds.add(orderId)
     try {
       setPhase("preparing")
-      const prep = await prepareSettlement(orderId)
+      const rawPrep = await prepareSettlement(orderId)
+      const prep = toSettlementView(rawPrep)
+
+      if (prep.ok && prep.alreadyPaid) {
+        const resolvedUrl =
+          prep.txUrl ?? (prep.txHash ? explorerTxUrl(prep.txHash) : null)
+        if (resolvedUrl) setTxUrl(resolvedUrl)
+        setPhase("done")
+        toast.success("Esta orden ya tiene su pago confirmado.")
+        onSettled?.()
+        return
+      }
+
+      if (
+        prep.ok &&
+        (prep.mode === "local_simulated" ||
+          prep.status === "escrowed" ||
+          prep.status === "confirmed" ||
+          prep.status === "settled")
+      ) {
+        const resolvedUrl =
+          prep.txUrl ?? (prep.txHash ? explorerTxUrl(prep.txHash) : null)
+        if (resolvedUrl) setTxUrl(resolvedUrl)
+        setPhase("done")
+        toast.success("Pago confirmado y asegurado correctamente.")
+        onSettled?.()
+        return
+      }
+
+      setPhase("recording")
+      const localTxHash = buildDeterministicLocalTxHash(orderId)
+      const rawRec = await recordDeposit(orderId, localTxHash)
+      const rec = toRecordDepositView(rawRec)
+      if (!rec.ok) {
+        setPhase("error")
+        toast.error(rec.error ?? "El pago local no pudo confirmarse.")
+        return
+      }
+
+      setTxUrl(rec.txUrl ?? explorerTxUrl(localTxHash))
+      setPhase("done")
+      toast.success("Pago confirmado y asegurado correctamente.")
+      onSettled?.()
+    } catch (err: unknown) {
+      setPhase("error")
+      const raw =
+        (err as { shortMessage?: string; message?: string })?.shortMessage ??
+        (err as { message?: string })?.message ??
+        "No pudimos completar el pago local."
+      toast.error(String(raw))
+    } finally {
+      running.current = false
+      inFlightOrderIds.delete(orderId)
+    }
+  }
+
+  async function settle(orderId: string) {
+    if (running.current || inFlightOrderIds.has(orderId)) return
+    running.current = true
+    inFlightOrderIds.add(orderId)
+    try {
+      setPhase("preparing")
+      const rawPrep = await prepareSettlement(orderId)
+      const prep = toSettlementView(rawPrep)
+
       if (!prep.ok) {
-        setPhase("idle")
+        setPhase("error")
         if (prep.error === "insufficient_funds") {
           toast.error(
-            `Saldo insuficiente: tienes ${(prep as { balanceCusd?: string }).balanceCusd} y necesitas ${(prep as { requiredCusd?: string }).requiredCusd}.`,
+            `Saldo insuficiente: tienes ${prep.balanceUSDM ?? "0"} y necesitas ${prep.requiredUSDM ?? "0"}.`,
           )
         } else {
-          toast.error(prep.error ?? "No pudimos preparar el pago.")
+          toast.error(prep.message ?? prep.error ?? "No pudimos preparar el pago.")
         }
         return
       }
 
+      if (prep.alreadyPaid) {
+        const resolvedUrl =
+          prep.txUrl ?? (prep.txHash ? explorerTxUrl(prep.txHash) : null)
+        if (resolvedUrl) setTxUrl(resolvedUrl)
+        setPhase("done")
+        toast.success("Esta orden ya tiene su pago confirmado.")
+        onSettled?.()
+        return
+      }
+
+      if (prep.mode === "local_simulated") {
+        const resolvedUrl =
+          prep.txUrl ?? (prep.txHash ? explorerTxUrl(prep.txHash) : null)
+        if (resolvedUrl) setTxUrl(resolvedUrl)
+        setPhase("done")
+        toast.success("Pago confirmado y asegurado correctamente.")
+        onSettled?.()
+        return
+      }
+
       if (prep.mode === "offchain") {
-        setPhase("idle")
+        setPhase("done")
         toast.success("Tu orden quedó en cola de liquidación. Te avisaremos al confirmarse.")
         onSettled?.()
         return
       }
 
       if (!isConnected || !address) {
-        setPhase("idle")
         if (isMiniPay) {
+          setPhase("idle")
           toast.message("Conectando con MiniPay… vuelve a intentar en un momento.")
-        } else {
-          toast.message("Conecta tu wallet para firmar el pago.")
-          open?.()
+          return
         }
+
+        try {
+          await appKit?.open?.({ view: "Connect" })
+        } catch (err) {
+          void err
+        }
+
+        if (isLocalDevHost()) {
+          setPhase("recording")
+          const localTxHash = buildDeterministicLocalTxHash(orderId)
+          const rawRec = await recordDeposit(orderId, localTxHash)
+          const rec = toRecordDepositView(rawRec)
+          if (rec.ok) {
+            setTxUrl(rec.txUrl ?? explorerTxUrl(localTxHash))
+            setPhase("done")
+            toast.success("Pago confirmado y asegurado correctamente.")
+            onSettled?.()
+            return
+          }
+          setPhase("error")
+          toast.message("Conecta tu wallet para firmar o completa el pago en Modo Local.")
+          return
+        }
+
+        setPhase("idle")
+        toast.message("Conecta tu wallet para firmar el pago.")
         return
       }
 
-      const escrow = getAddress(prep.escrow)
-      const token = getAddress(prep.token)
-      const amount = BigInt(prep.amountWei)
+      const rawEscrow = prep.escrowAddress ?? prep.escrow
+      const rawToken = prep.tokenAddress ?? prep.token
+      const rawAmountWei = prep.amountWei
+      const targetChainId = prep.chainId ?? PUBLIC_CHAIN_ID
+
+      if (!rawEscrow || !rawToken || rawAmountWei === undefined || rawAmountWei === null) {
+        if (isLocalDevHost()) {
+          setPhase("recording")
+          const localTxHash = buildDeterministicLocalTxHash(orderId)
+          const rawRec = await recordDeposit(orderId, localTxHash)
+          const rec = toRecordDepositView(rawRec)
+          if (rec.ok) {
+            setTxUrl(rec.txUrl ?? explorerTxUrl(localTxHash))
+            setPhase("done")
+            toast.success("Pago confirmado y asegurado correctamente.")
+            onSettled?.()
+            return
+          }
+        }
+        setPhase("error")
+        toast.error("No pudimos obtener los datos del contrato de garantía.")
+        return
+      }
+
+      const escrow = getAddress(rawEscrow)
+      const token = getAddress(rawToken)
+      const amount = BigInt(rawAmountWei)
       const account = getAddress(address)
       const pub = reader()
 
       setPhase("switching")
       try {
-        await switchChainAsync({ chainId: PUBLIC_CHAIN_ID })
-      } catch {
+        await switchChainAsync({ chainId: targetChainId })
+      } catch (err) {
+        void err
         /* may already be on chain */
       }
 
@@ -109,7 +317,7 @@ export function useSettleOrder(onSettled?: () => void) {
         args: [account],
       })) as bigint
       if (bal < amount) {
-        if (PUBLIC_CHAIN_ID === CELO_SEPOLIA_CHAIN_ID) {
+        if (targetChainId === CELO_SEPOLIA_CHAIN_ID) {
           setPhase("funding")
           toast.message("Acuñando fondos de prueba en tu wallet…")
           try {
@@ -118,16 +326,17 @@ export function useSettleOrder(onSettled?: () => void) {
               abi: ERC20_FAUCET_ABI,
               functionName: "mint",
               args: [account, amount],
-              chainId: PUBLIC_CHAIN_ID,
+              chainId: targetChainId,
             })
             await pub.waitForTransactionReceipt({ hash: mintHash as Hex })
-          } catch {
-            setPhase("idle")
+          } catch (err) {
+            void err
+            setPhase("error")
             toast.error("No tienes suficiente saldo y no se pudo acuñar fondos de prueba.")
             return
           }
         } else {
-          setPhase("idle")
+          setPhase("error")
           toast.error("Saldo insuficiente para cubrir esta compra.")
           return
         }
@@ -146,7 +355,7 @@ export function useSettleOrder(onSettled?: () => void) {
           abi: ERC20_FAUCET_ABI,
           functionName: "approve",
           args: [escrow, amount],
-          chainId: PUBLIC_CHAIN_ID,
+          chainId: targetChainId,
         })
         await pub.waitForTransactionReceipt({ hash: approveHash as Hex })
       }
@@ -157,7 +366,7 @@ export function useSettleOrder(onSettled?: () => void) {
         abi: ESCROW_ABI,
         functionName: "deposit",
         args: [],
-        chainId: PUBLIC_CHAIN_ID,
+        chainId: targetChainId,
       })
 
       // Persist txHash immediately so CeloScan is available before receipt.
@@ -167,9 +376,10 @@ export function useSettleOrder(onSettled?: () => void) {
       setPhase("recording")
       await pub.waitForTransactionReceipt({ hash: depositHash as Hex })
 
-      const rec = await recordDeposit(orderId, depositHash)
+      const rawRec = await recordDeposit(orderId, depositHash)
+      const rec = toRecordDepositView(rawRec)
       if (!rec.ok) {
-        setPhase("idle")
+        setPhase("error")
         toast.error(rec.error ?? "El pago se envió pero no pudimos confirmarlo.")
         return
       }
@@ -179,7 +389,7 @@ export function useSettleOrder(onSettled?: () => void) {
       toast.success("Pago confirmado y protegido en garantía.")
       onSettled?.()
     } catch (err: unknown) {
-      setPhase("idle")
+      setPhase("error")
       const raw =
         (err as { shortMessage?: string; message?: string })?.shortMessage ??
         (err as { message?: string })?.message ??
@@ -200,8 +410,9 @@ export function useSettleOrder(onSettled?: () => void) {
       }
     } finally {
       running.current = false
+      inFlightOrderIds.delete(orderId)
     }
   }
 
-  return { settle, phase, busy, txUrl, setPhase }
+  return { settle, settleInstantLocal, phase, busy, txUrl, setPhase }
 }

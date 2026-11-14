@@ -17,7 +17,7 @@ export function ConfirmOrderButton({ orderId }: { orderId: string }) {
       }
       if (res.error === "insufficient_funds") {
         toast.error(
-          `Insufficient USDm balance. You have ${res.balanceCusd} USDm but need ${res.requiredCusd} USDm.`,
+          `Insufficient USDm balance. You have ${res.balanceUSDM} USDm but need ${res.requiredUSDM} USDm.`,
         )
         return
       }

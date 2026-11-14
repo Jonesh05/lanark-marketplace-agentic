@@ -17,7 +17,7 @@ interface ILanarkEscrowFactorySink {
 }
 
 /// @title LanarkEscrow
-/// @notice One EIP-1167 clone per order. Holds a single order's cUSD-class
+/// @notice One EIP-1167 clone per order. Holds a single order's USDM-class
 /// ERC-20 escrow and enforces a strict state machine. Funds are never custodied
 /// by LANARK's backend; they live in this clone until release/refund/resolution.
 contract LanarkEscrow is Initializable, ReentrancyGuard {

@@ -12,6 +12,10 @@ const LIMITS: Record<string, number> = {
 }
 const hits = new Map<string, { count: number; reset: number }>()
 
+function skipsSessionRefresh(pathname: string): boolean {
+  return pathname.startsWith("/api/") || pathname.startsWith("/monitoring")
+}
+
 function rateLimitBucket(pathname: string): string | null {
   if (pathname.startsWith("/api/auth")) return "/api/auth"
   if (pathname.startsWith("/api/pef")) return "/api/pef"
@@ -57,6 +61,13 @@ export async function proxy(request: NextRequest) {
   const limited = rateLimited(request)
   if (limited) return limited
 
+  // API route handlers call supabase.auth.getUser() themselves; refreshing the
+  // session here too doubled the auth roundtrip (and Fluid CPU) on every API
+  // call, including the AgentPulse poll. Page navigations still refresh it.
+  if (skipsSessionRefresh(request.nextUrl.pathname)) {
+    return NextResponse.next({ request })
+  }
+
   let response = NextResponse.next({ request })
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -80,12 +91,25 @@ export async function proxy(request: NextRequest) {
     },
   })
 
-  await supabase.auth.getUser()
+  // Timeout after 2.5s and catch errors: if Supabase is down, paused, or
+  // DNS lookup fails (NXDOMAIN), don't block the request for 30s.
+  try {
+    await Promise.race([
+      supabase.auth.getUser(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Supabase auth timeout")), 2500),
+      ),
+    ])
+  } catch {
+    // Degrade gracefully as unauthenticated guest when auth service is unreachable.
+  }
   return response
 }
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|icon.svg|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    // `monitoring` is the Sentry tunnel route: keep telemetry ingest out of
+    // the proxy so replay/trace chunks don't each trigger a session refresh.
+    "/((?!_next/static|_next/image|monitoring|favicon.ico|icon.svg|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 }

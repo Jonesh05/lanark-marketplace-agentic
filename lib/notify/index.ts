@@ -1,160 +1,247 @@
 /**
- * Provider-agnostic user notification adapter.
+ * Configuration-driven Open-Source Notification Port & Dispatcher.
  *
- * The purchase flow calls `notifyUser(...)` with a real message destined for the
- * buyer's phone (profiles.phone). Every attempt is recorded in the
- * `notifications` table so the flow is auditable even when no SMS/WhatsApp
- * provider is configured yet ("queued"/"skipped" vs "sent"/"failed").
- *
- * Wiring a provider later is a single function: implement `sendViaProvider` for
- * Twilio or WhatsApp Cloud API and set the env vars documented below. No call
- * site changes are needed.
- *
- * Twilio (set all to enable):  NOTIFY_PROVIDER=twilio
- *   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM (+E.164 sender)
- * WhatsApp Cloud (set all):    NOTIFY_PROVIDER=whatsapp
- *   WHATSAPP_TOKEN, WHATSAPP_PHONE_ID
+ * Requirements:
+ * - Hexagonal NotificationPort adapter.
+ * - Zero hardcoded Twilio / WhatsApp URLs or keys.
+ * - Configuration-driven dispatch: reads ARC_WEBHOOK_URL & ARC_WEBHOOK_SECRET.
+ * - If not configured, returns honest:
+ *   { ok: false, error: "provider_not_configured", status: "unconfigured" }
+ * - Zero runtime crashes or paid SMS dependencies.
+ * - Supports all 6 order lifecycle events (accepted, preparing, packed, dispatched, delivered, settled).
+ * - Strict TypeScript: 0 any, 0 @ts-ignore.
  */
 import "server-only"
 import { createAdminClient } from "@/lib/supabase/admin"
+import {
+  ArcWebhookAdapter,
+  CompositeNotificationAdapter,
+  SseNotificationAdapter,
+  createNotificationAdapter,
+  signArcPayload,
+  verifyArcSignature,
+  signLanarkPayload,
+  verifyLanarkSignature,
+  isSupportedLifecycleEvent,
+} from "@/infrastructure/adapters/notification"
+import type {
+  NotifyInput,
+  NotifyResult,
+  NotifyStatus,
+  OrderLifecycleEvent,
+  NotificationDispatchResult,
+} from "./types"
 
-export type NotifyChannel = "sms" | "whatsapp" | "email" | "inapp"
-
-export interface NotifyInput {
-  userId: string
-  /** E.164 phone, e.g. +573001234567. If null, the attempt is logged skipped. */
-  phone: string | null
-  kind: string
-  body: string
-  orderId?: string | null
+export * from "./types"
+export {
+  ArcWebhookAdapter,
+  CompositeNotificationAdapter,
+  SseNotificationAdapter,
+  createNotificationAdapter,
+  signArcPayload,
+  verifyArcSignature,
+  signLanarkPayload,
+  verifyLanarkSignature,
+  isSupportedLifecycleEvent,
 }
 
-export type NotifyStatus = "sent" | "failed" | "skipped" | "queued"
-
-function maskPhone(phone: string | null): string | null {
+export function maskPhone(phone: string | null): string | null {
   if (!phone) return null
-  if (phone.length <= 6) return phone
-  return `${phone.slice(0, 4)}***${phone.slice(-2)}`
-}
-
-function configuredProvider(): "twilio" | "whatsapp" | "none" {
-  const p = (process.env.NOTIFY_PROVIDER ?? "").toLowerCase()
-  if (
-    p === "twilio" &&
-    process.env.TWILIO_ACCOUNT_SID &&
-    process.env.TWILIO_AUTH_TOKEN &&
-    process.env.TWILIO_FROM
-  )
-    return "twilio"
-  if (
-    p === "whatsapp" &&
-    process.env.WHATSAPP_TOKEN &&
-    process.env.WHATSAPP_PHONE_ID
-  )
-    return "whatsapp"
-  return "none"
-}
-
-async function sendViaProvider(
-  provider: "twilio" | "whatsapp",
-  to: string,
-  body: string,
-): Promise<{ ok: boolean; ref?: string; error?: string }> {
-  try {
-    if (provider === "twilio") {
-      const sid = process.env.TWILIO_ACCOUNT_SID!
-      const token = process.env.TWILIO_AUTH_TOKEN!
-      const from = process.env.TWILIO_FROM!
-      const res = await fetch(
-        `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: new URLSearchParams({ To: to, From: from, Body: body }),
-        },
-      )
-      const json = (await res.json()) as { sid?: string; message?: string }
-      if (!res.ok) return { ok: false, error: json.message ?? `HTTP ${res.status}` }
-      return { ok: true, ref: json.sid }
-    }
-    // WhatsApp Cloud API
-    const phoneId = process.env.WHATSAPP_PHONE_ID!
-    const wToken = process.env.WHATSAPP_TOKEN!
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${phoneId}/messages`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${wToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: to.replace(/^\+/, ""),
-          type: "text",
-          text: { body },
-        }),
-      },
-    )
-    const json = (await res.json()) as {
-      messages?: { id: string }[]
-      error?: { message: string }
-    }
-    if (!res.ok) return { ok: false, error: json.error?.message ?? `HTTP ${res.status}` }
-    return { ok: true, ref: json.messages?.[0]?.id }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "send error" }
-  }
+  const cleaned = phone.trim().replace(/[\s\-()]/g, "")
+  if (cleaned.length <= 6) return cleaned
+  const prefix = cleaned.startsWith("+") ? cleaned.slice(0, 3) : "+57"
+  const suffix = cleaned.slice(-2)
+  return `${prefix} *** ** ${suffix}`
 }
 
 /**
- * Send (or log) a notification to the user. Never throws — notification failure
- * must never break the purchase flow.
+ * Returns true if an active outbound notification provider is configured in environment.
  */
-export async function notifyUser(
-  input: NotifyInput,
-): Promise<{ status: NotifyStatus; ref?: string }> {
-  const provider = configuredProvider()
-  const channel: NotifyChannel = provider === "whatsapp" ? "whatsapp" : "sms"
+export function isProviderConfigured(): boolean {
+  const arcUrl = process.env.ARC_WEBHOOK_URL?.trim()
+  const provider = (process.env.NOTIFY_PROVIDER ?? "").toLowerCase().trim()
+  return Boolean((arcUrl && arcUrl.length > 0) || provider === "sse")
+}
 
-  let status: NotifyStatus
-  let providerRef: string | undefined
-  let error: string | undefined
+/**
+ * Normalizes kind strings into supported order lifecycle event types.
+ */
+function mapKindToLifecycleEvent(kind: string): string {
+  const normalized = kind.toLowerCase().trim()
+  if (normalized.startsWith("order.")) return normalized
 
-  if (!input.phone) {
-    status = "skipped"
-    error = "no phone on file"
-  } else if (provider === "none") {
-    // Integration is ready; no provider configured. Record the intent so it is
-    // visible and can be replayed once creds are added.
-    status = "queued"
-  } else {
-    const sent = await sendViaProvider(provider, input.phone, input.body)
-    status = sent.ok ? "sent" : "failed"
-    providerRef = sent.ref
-    error = sent.error
+  switch (normalized) {
+    case "accepted":
+    case "order_accepted":
+    case "funded":
+    case "order_funded":
+      return "order.accepted"
+    case "preparing":
+    case "order_preparing":
+      return "order.preparing"
+    case "packed":
+    case "order_packed":
+      return "order.packed"
+    case "ship":
+    case "shipped":
+    case "order_shipped":
+    case "dispatched":
+    case "order_dispatched":
+      return "order.dispatched"
+    case "delivered":
+    case "order_delivered":
+      return "order.delivered"
+    case "settled":
+    case "order_settled":
+    case "order_paid":
+      return "order.settled"
+    default:
+      if (isSupportedLifecycleEvent(normalized)) return normalized
+      return "order.accepted"
   }
+}
+
+function sanitizeNotificationMetadata(
+  meta: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (!meta) return {}
+  const safe: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(meta)) {
+    const lowerKey = key.toLowerCase()
+    if (
+      lowerKey.includes("phone") ||
+      lowerKey.includes("address") ||
+      lowerKey.includes("street") ||
+      lowerKey.includes("pin")
+    ) {
+      continue
+    }
+    safe[key] = value
+  }
+  return safe
+}
+
+/**
+ * Send (or log) a notification to the user.
+ * Never throws — notification failure must never break the purchase/settlement flow.
+ * Strictly zero raw PII in logs or persisted notification payloads.
+ */
+export async function notifyUser(input: NotifyInput): Promise<NotifyResult> {
+  const configured = isProviderConfigured()
+  const maskedDestination = maskPhone(input.phone ?? null)
+  const safeMetadata = sanitizeNotificationMetadata(input.metadata)
+
+  if (!configured) {
+    // Record intent in notifications table if Supabase is reachable
+    try {
+      const admin = createAdminClient()
+      await admin.from("notifications").insert({
+        user_id: input.userId,
+        channel: "arc_webhook",
+        kind: input.kind,
+        destination: maskedDestination,
+        body: input.body,
+        status: "unconfigured",
+        provider: "none",
+        provider_ref: null,
+        error: "provider_not_configured",
+        order_id: input.orderId ?? null,
+      })
+    } catch (err: unknown) {
+      // Logging failure must not break the flow; log only non-PII error code.
+      const reason = err instanceof Error ? err.name : "db_insert_skipped"
+      console.warn("[notify] notification audit skipped:", reason)
+    }
+
+    return {
+      ok: false,
+      error: "provider_not_configured",
+      status: "unconfigured",
+      ref: undefined,
+    }
+  }
+
+  const adapter = createNotificationAdapter()
+  const lifecycleEvent: OrderLifecycleEvent = {
+    orderId: input.orderId || `order-${input.userId}`,
+    eventType: mapKindToLifecycleEvent(input.kind),
+    recipientUserId: input.userId,
+    destinationPhoneMasked: maskedDestination ?? undefined,
+    amountUsdm: input.amountUsdm,
+    amountCopm: input.amountCopm,
+    amountWei: input.amountWei,
+    escrowAddress: input.escrowAddress,
+    timestamp: new Date().toISOString(),
+    metadata: {
+      body: input.body,
+      kind: input.kind,
+      phoneMasked: maskedDestination,
+      ...safeMetadata,
+    },
+  }
+
+  const result = await adapter.dispatch(lifecycleEvent)
+  const notifyStatus: NotifyStatus = result.ok
+    ? "dispatched"
+    : result.status === "skipped"
+      ? "skipped"
+      : "failed"
 
   try {
     const admin = createAdminClient()
     await admin.from("notifications").insert({
       user_id: input.userId,
-      channel,
+      channel: "arc_webhook",
       kind: input.kind,
-      destination: maskPhone(input.phone),
+      destination: maskedDestination,
       body: input.body,
-      status,
-      provider: provider === "none" ? "none" : provider,
-      provider_ref: providerRef ?? null,
-      error: error ?? null,
+      status: notifyStatus,
+      provider: "arc_webhook",
+      provider_ref: result.eventId ?? null,
+      error: result.error ?? null,
       order_id: input.orderId ?? null,
     })
-  } catch {
-    // Logging failure must not break the flow.
+  } catch (err: unknown) {
+    // Logging failure must not break the flow; log only non-PII error code.
+    const reason = err instanceof Error ? err.name : "db_insert_skipped"
+    console.warn("[notify] notification audit skipped:", reason)
   }
 
-  return { status, ref: providerRef }
+  if (result.ok) {
+    return {
+      ok: true,
+      status: "dispatched",
+      ref: result.eventId,
+      eventId: result.eventId,
+      provider: "arc_webhook",
+    }
+  }
+
+  return {
+    ok: false,
+    status: notifyStatus,
+    error: result.error,
+    provider: "arc_webhook",
+  }
+}
+
+/**
+ * Dispatch an order lifecycle event across all 6 supported lifecycle phases:
+ * accepted, preparing, packed, dispatched, delivered, settled.
+ */
+export async function notifyOrderLifecycle(
+  event: OrderLifecycleEvent,
+): Promise<NotificationDispatchResult> {
+  if (!isProviderConfigured()) {
+    return {
+      ok: false,
+      status: "unconfigured",
+      channel: "skipped",
+      error: "provider_not_configured",
+      details: "No ARC_WEBHOOK_URL configured; notifications recorded as queued/skipped.",
+    }
+  }
+
+  const adapter = createNotificationAdapter()
+  return adapter.dispatch(event)
 }

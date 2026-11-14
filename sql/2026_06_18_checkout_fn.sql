@@ -12,7 +12,7 @@ CREATE POLICY orders_buyer_insert ON orders FOR INSERT WITH CHECK (
 );
 
 CREATE OR REPLACE FUNCTION checkout_cart(p_shipping_address text)
-RETURNS TABLE (order_id uuid, shopkeeper_id uuid, total_cusd_wei numeric, purchase_ref text)
+RETURNS TABLE (order_id uuid, shopkeeper_id uuid, total_USDM_wei numeric, purchase_ref text)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
@@ -55,7 +55,7 @@ BEGIN
     -- Reserve stock for every line of this shopkeeper before creating the order.
     FOR v_item IN
       SELECT ci.product_id, ci.quantity, ci.unit_price_cents, ci.currency,
-             ci.unit_price_cusd_wei
+             ci.unit_price_USDM_wei
       FROM cart_items ci
       WHERE ci.cart_id = v_cart_id
         AND ci.shopkeeper_id IS NOT DISTINCT FROM v_grp.sk
@@ -66,7 +66,7 @@ BEGIN
       IF NOT FOUND THEN
         RAISE EXCEPTION 'insufficient_stock:%', v_item.product_id;
       END IF;
-      v_total := v_total + (v_item.unit_price_cusd_wei * v_item.quantity);
+      v_total := v_total + (v_item.unit_price_USDM_wei * v_item.quantity);
       v_qty := v_qty + v_item.quantity;
     END LOOP;
 
@@ -75,7 +75,7 @@ BEGIN
 
     INSERT INTO orders (
       client_id, shopkeeper_id, source, status, qty,
-      amount_cusd_wei, total_cusd_wei, shipping_address, purchase_ref
+      amount_USDM_wei, total_USDM_wei, shipping_address, purchase_ref
     ) VALUES (
       v_uid, v_grp.sk, 'direct', 'preinscribed', v_qty,
       v_total, v_total, p_shipping_address, v_ref
@@ -83,11 +83,11 @@ BEGIN
 
     INSERT INTO order_items (
       order_id, product_id, shopkeeper_id, title_snapshot, quantity,
-      unit_price_cents, currency, unit_price_cusd_wei, line_total_cusd_wei
+      unit_price_cents, currency, unit_price_USDM_wei, line_total_USDM_wei
     )
     SELECT v_order_id, ci.product_id, ci.shopkeeper_id, p.title, ci.quantity,
-           ci.unit_price_cents, ci.currency, ci.unit_price_cusd_wei,
-           ci.unit_price_cusd_wei * ci.quantity
+           ci.unit_price_cents, ci.currency, ci.unit_price_USDM_wei,
+           ci.unit_price_USDM_wei * ci.quantity
     FROM cart_items ci
     JOIN products p ON p.id = ci.product_id
     WHERE ci.cart_id = v_cart_id
@@ -95,11 +95,11 @@ BEGIN
 
     INSERT INTO order_events (order_id, actor_id, event_type, payload)
     VALUES (v_order_id, v_uid, 'created',
-            jsonb_build_object('status', 'preinscribed', 'source', 'direct', 'total_cusd_wei', v_total::text));
+            jsonb_build_object('status', 'preinscribed', 'source', 'direct', 'total_USDM_wei', v_total::text));
 
     order_id := v_order_id;
     shopkeeper_id := v_grp.sk;
-    total_cusd_wei := v_total;
+    total_USDM_wei := v_total;
     purchase_ref := v_ref;
     RETURN NEXT;
   END LOOP;

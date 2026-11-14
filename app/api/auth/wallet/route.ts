@@ -29,11 +29,18 @@ const Body = z.object({
 export async function POST(req: NextRequest) {
   try {
     return await handle(req)
-  } catch (err: any) {
+  } catch (err: unknown) {
     // Final safety net: return valid JSON so the client never sees empty body
     console.error("[wallet] sign-in error:", err)
+    const errStr = String(err)
+    const isConnErr = errStr.includes("ENOTFOUND") || errStr.includes("fetch failed")
     return NextResponse.json(
-      { ok: false, error: "Server error during sign-in" },
+      {
+        ok: false,
+        error: isConnErr
+          ? "La base de datos de Supabase está pausada o inaccesible. Restaura tu proyecto en Supabase."
+          : "Error del servidor durante el inicio de sesión.",
+      },
       { status: 500 },
     )
   }
@@ -72,10 +79,10 @@ async function handle(req: NextRequest) {
 
   // Single-use nonce gate: consumeNonce verifies the nonce was issued by this
   // server, is bound to this address, is within TTL, and atomically burns it
-  // so it cannot be replayed (SEC-02). No DB required; the store lives in the
-  // shared Node process (lib/auth/nonce-store.ts).
+  // so it cannot be replayed (SEC-02). Backed by public.auth_nonces so it holds
+  // across serverless instances (lib/auth/nonce-store.ts).
   const admin = createAdminClient()
-  const nonceCheck = consumeNonce(nonce, address)
+  const nonceCheck = await consumeNonce(nonce, address)
   if (!nonceCheck.ok) {
     return NextResponse.json(
       { ok: false, error: nonceCheck.reason },

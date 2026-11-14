@@ -16,20 +16,12 @@ export default function AutoRail({
   pauseOnHover = true,
   pauseOnTouch = true,
   enabled = true,
-}: AutoRailProps) {
+}: AutoRailProps): React.JSX.Element | null {
   // This component expects to be used inside the existing <Carousel />
   // It drives a simple autoplay using requestAnimationFrame and the
   // embla API scrollNext method. It respects prefers-reduced-motion and
   // pauses on hover / touch / focus for accessibility.
-
-  let carousel: any = null
-  try {
-    // Will throw if used outside of a Carousel provider - catch and noop.
-    carousel = useCarousel()
-  } catch (e) {
-    // no-op: if not inside a Carousel, AutoRail silently does nothing
-    carousel = null
-  }
+  const carousel = useCarousel()
   const rafRef = useRef<number | null>(null)
   const lastTime = useRef<number | null>(null)
   const elapsed = useRef(0)
@@ -41,7 +33,7 @@ export default function AutoRail({
     if (media?.matches) return
     if (!enabled) return
 
-    const api = carousel?.api
+    const api = carousel.api
     if (!api || typeof api.scrollNext !== 'function') return
 
     function onFrame(now: number) {
@@ -55,11 +47,7 @@ export default function AutoRail({
       lastTime.current = now
       elapsed.current += delta
       if (elapsed.current >= speed) {
-        try {
-          api.scrollNext()
-        } catch (_) {
-          // ignore
-        }
+        carousel.scrollNext()
         elapsed.current = 0
       }
       rafRef.current = requestAnimationFrame(onFrame)
@@ -74,7 +62,7 @@ export default function AutoRail({
 
   // Pause on hover / touch / focus if requested
   useEffect(() => {
-    const root = carousel?.carouselRef?.current
+    const root = carousel.api?.rootNode()
     if (!root) return
 
     function handleEnter() {

@@ -11,7 +11,7 @@ import type {
  * Off-chain settlement provider.
  *
  * Honest by construction:
- *  - `checkFunds` performs a real ERC-20 balanceOf against cUSD on Celo.
+ *  - `checkFunds` performs a real ERC-20 balanceOf against USDM on Celo.
  *  - `initiate` records intent and returns `awaiting_settlement`. It does NOT
  *    broadcast a transaction and never returns `confirmed`. No fake tx hash.
  *
@@ -24,7 +24,7 @@ export const offchainSettlement: SettlementProvider = {
       amountWei,
       feesWei: BigInt(0),
       expiresAt: Math.floor(Date.now() / 1000) + 300,
-      currency: "cUSD",
+      currency: "USDM",
       chainId: settlementChainId(),
     }
   },

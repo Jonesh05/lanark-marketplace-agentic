@@ -19,14 +19,20 @@ import { MessageSquare, LayoutDashboard } from "lucide-react"
  * The agent trace is intentionally NOT rendered here: it is an internal guide
  * (still recorded in agent_actions) and is noise for the buyer/seller.
  */
-export function Surface({ role }: { role: "client" | "shopkeeper" }) {
+export function Surface({
+  role,
+  isGuest = false,
+}: {
+  role: "client" | "shopkeeper"
+  isGuest?: boolean
+}) {
   const [tick, setTick] = useState(0)
   const [mobileView, setMobileView] = useState<"chat" | "state">("chat")
   const [payOrderId, setPayOrderId] = useState<string | null>(null)
 
   return (
     <div className="flex h-[calc(100svh-3.5rem)] flex-col lg:flex-row">
-      {role === "client" && (
+      {role === "client" && !isGuest && (
         <AgentCheckoutSettle
           orderId={payOrderId}
           onDone={() => {
@@ -43,9 +49,10 @@ export function Surface({ role }: { role: "client" | "shopkeeper" }) {
       >
         <ChatUI
           role={role}
+          isGuest={isGuest}
           embedded
           onActivity={() => setTick((t) => t + 1)}
-          onAuthorizedOrder={role === "client" ? setPayOrderId : undefined}
+          onAuthorizedOrder={role === "client" && !isGuest ? setPayOrderId : undefined}
         />
       </div>
 

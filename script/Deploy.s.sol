@@ -14,7 +14,7 @@ import {MockERC20} from "../contracts/MockERC20.sol";
 ///   LANARK_ARBITER       dispute arbiter
 ///   LANARK_FACTORY_OWNER owner (settlement worker) of the factory
 ///   LANARK_FEE_BPS       protocol fee (e.g. 100 = 1%)
-///   LANARK_SETTLEMENT_TOKEN  on mainnet: canonical cUSD
+///   LANARK_SETTLEMENT_TOKEN  on mainnet: canonical USDM
 ///                            0x765DE816845861e75A25fCA122bb6898B8B1282a
 ///                            on testnet: leave empty to deploy MockERC20
 ///
@@ -31,11 +31,11 @@ contract Deploy is Script {
 
         vm.startBroadcast(pk);
 
-        // If no settlement token is provided, deploy a testnet MockERC20 cUSD.
+        // If no settlement token is provided, deploy a testnet MockERC20 USDM.
         if (token == address(0)) {
-            MockERC20 mock = new MockERC20("Mock cUSD", "mcUSD", 18);
+            MockERC20 mock = new MockERC20("Mock USDM", "mUSDM", 18);
             token = address(mock);
-            console2.log("MockERC20 (mcUSD):", token);
+            console2.log("MockERC20 (mUSDM):", token);
         }
 
         LanarkFeeCollector feeCollector = new LanarkFeeCollector(owner, treasury);

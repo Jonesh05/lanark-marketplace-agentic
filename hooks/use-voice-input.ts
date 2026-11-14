@@ -32,13 +32,53 @@ export interface VoiceInput {
   stop: () => void
 }
 
-function getSpeechRecognition(): any {
+interface SpeechRecognitionResultItem {
+  transcript: string
+}
+
+interface SpeechRecognitionResult {
+  isFinal: boolean
+  length: number
+  [index: number]: SpeechRecognitionResultItem
+}
+
+interface SpeechRecognitionResultList {
+  length: number
+  [index: number]: SpeechRecognitionResult
+}
+
+interface SpeechRecognitionEvent {
+  resultIndex: number
+  results: SpeechRecognitionResultList
+}
+
+interface SpeechRecognitionErrorEvent {
+  error: string
+}
+
+interface ISpeechRecognition {
+  lang: string
+  interimResults: boolean
+  continuous: boolean
+  maxAlternatives: number
+  onresult: ((event: SpeechRecognitionEvent) => void) | null
+  onerror: ((event: SpeechRecognitionErrorEvent) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
+
+type SpeechRecognitionConstructor = new () => ISpeechRecognition
+
+interface WindowWithSpeech {
+  SpeechRecognition?: SpeechRecognitionConstructor
+  webkitSpeechRecognition?: SpeechRecognitionConstructor
+}
+
+function getSpeechRecognition(): SpeechRecognitionConstructor | null {
   if (typeof window === "undefined") return null
-  return (
-    (window as any).SpeechRecognition ||
-    (window as any).webkitSpeechRecognition ||
-    null
-  )
+  const win = window as unknown as WindowWithSpeech
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null
 }
 
 export function useVoiceInput(lang = "es-ES"): VoiceInput {
@@ -48,7 +88,7 @@ export function useVoiceInput(lang = "es-ES"): VoiceInput {
   const [interim, setInterim] = useState("")
   const [error, setError] = useState<string | null>(null)
 
-  const recognitionRef = useRef<any>(null)
+  const recognitionRef = useRef<ISpeechRecognition | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const onFinalRef = useRef<((t: string) => void) | null>(null)
@@ -97,7 +137,7 @@ export function useVoiceInput(lang = "es-ES"): VoiceInput {
       recognitionRef.current = recognition
 
       let finalText = ""
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event: SpeechRecognitionEvent) => {
         let interimText = ""
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i]
@@ -106,7 +146,7 @@ export function useVoiceInput(lang = "es-ES"): VoiceInput {
         }
         setInterim(interimText)
       }
-      recognition.onerror = (e: any) => {
+      recognition.onerror = (e: SpeechRecognitionErrorEvent) => {
         if (e.error === "not-allowed" || e.error === "service-not-allowed") {
           setError("Permiso de micrófono denegado. Actívalo en tu navegador.")
         } else if (e.error === "no-speech") {
@@ -178,8 +218,9 @@ export function useVoiceInput(lang = "es-ES"): VoiceInput {
         }
         recorder.start()
         setListening(true)
-      } catch (e: any) {
-        if (e?.name === "NotAllowedError")
+      } catch (e: unknown) {
+        const err = e as { name?: string } | null
+        if (err?.name === "NotAllowedError")
           setError("Permiso de micrófono denegado. Actívalo en tu navegador.")
         else setError("No pudimos acceder al micrófono.")
         setListening(false)

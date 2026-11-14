@@ -1,20 +1,20 @@
 -- Authoritative checkout pricing.
 --
--- Problem: checkout_cart trusted cart_items.unit_price_cusd_wei (a separately
+-- Problem: checkout_cart trusted cart_items.unit_price_USDM_wei (a separately
 -- cached value). When that cache was written wrong by an older/agent path, the
 -- order inherited a mis-scaled total (e.g. 2.5e12 wei instead of 3e18) or a
 -- silent 0. The cents+currency snapshot on the cart row is the real record of
--- what the buyer agreed to, so the cUSD wei must be DERIVED from it (or from the
--- live product's explicit price_cusd), never from the cached wei.
+-- what the buyer agreed to, so the USDM wei must be DERIVED from it (or from the
+-- live product's explicit price_USDM), never from the cached wei.
 --
 -- This mirrors lib/pricing.ts productUnitPriceWei exactly:
---   prefer price_cusd (decimal cUSD) * 1e18
+--   prefer price_USDM (decimal USDM) * 1e18
 --   else USD cents * 1e16            (cents/100 * 1e18)
 --   else COP cents * 1e18 / 400000   (cents/100 / 4000 * 1e18)
 -- and RAISES on an unpriced line instead of creating a 0-total order.
 
 CREATE OR REPLACE FUNCTION public.checkout_cart(p_shipping_address text)
- RETURNS TABLE(order_id uuid, shopkeeper_id uuid, total_cusd_wei numeric, purchase_ref text)
+ RETURNS TABLE(order_id uuid, shopkeeper_id uuid, total_USDM_wei numeric, purchase_ref text)
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public'
@@ -59,7 +59,7 @@ BEGIN
     FOR v_item IN
       SELECT ci.product_id, ci.quantity,
              ci.unit_price_cents, ci.currency,
-             p.price_cusd          AS p_cusd,
+             p.price_USDM          AS p_USDM,
              p.price_cents         AS p_price_cents,
              p.currency            AS p_currency
       FROM cart_items ci
@@ -77,8 +77,8 @@ BEGIN
       END IF;
 
       -- Derive wei from the snapshot/canonical price; never from a cached wei.
-      IF v_item.p_cusd IS NOT NULL AND v_item.p_cusd > 0 THEN
-        v_price_wei := (v_item.p_cusd * 1000000000000000000)::numeric(78,0);
+      IF v_item.p_USDM IS NOT NULL AND v_item.p_USDM > 0 THEN
+        v_price_wei := (v_item.p_USDM * 1000000000000000000)::numeric(78,0);
       ELSE
         v_cents := COALESCE(NULLIF(v_item.unit_price_cents, 0), v_item.p_price_cents);
         v_curr  := COALESCE(NULLIF(v_item.currency, ''), v_item.p_currency);
@@ -104,7 +104,7 @@ BEGIN
 
     INSERT INTO orders (
       client_id, shopkeeper_id, source, status, qty,
-      amount_cusd_wei, total_cusd_wei, shipping_address, purchase_ref
+      amount_USDM_wei, total_USDM_wei, shipping_address, purchase_ref
     ) VALUES (
       v_uid, v_grp.sk, 'direct', 'preinscribed', v_qty,
       v_total, v_total, p_shipping_address, v_ref
@@ -112,7 +112,7 @@ BEGIN
 
     INSERT INTO order_items (
       order_id, product_id, shopkeeper_id, title_snapshot, quantity,
-      unit_price_cents, currency, unit_price_cusd_wei, line_total_cusd_wei
+      unit_price_cents, currency, unit_price_USDM_wei, line_total_USDM_wei
     )
     SELECT
       v_order_id,
@@ -123,8 +123,8 @@ BEGIN
       ci.unit_price_cents,
       ci.currency,
       CASE
-        WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-          THEN (p.price_cusd * 1000000000000000000)::numeric(78,0)
+        WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+          THEN (p.price_USDM * 1000000000000000000)::numeric(78,0)
         WHEN COALESCE(NULLIF(ci.currency,''), p.currency) = 'USD'
           THEN (COALESCE(NULLIF(ci.unit_price_cents,0), p.price_cents)::numeric * 10000000000000000)::numeric(78,0)
         WHEN COALESCE(NULLIF(ci.currency,''), p.currency) = 'COP'
@@ -132,8 +132,8 @@ BEGIN
         ELSE 0
       END,
       CASE
-        WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-          THEN (p.price_cusd * 1000000000000000000 * ci.quantity)::numeric(78,0)
+        WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+          THEN (p.price_USDM * 1000000000000000000 * ci.quantity)::numeric(78,0)
         WHEN COALESCE(NULLIF(ci.currency,''), p.currency) = 'USD'
           THEN (COALESCE(NULLIF(ci.unit_price_cents,0), p.price_cents)::numeric * 10000000000000000 * ci.quantity)::numeric(78,0)
         WHEN COALESCE(NULLIF(ci.currency,''), p.currency) = 'COP'
@@ -150,12 +150,12 @@ BEGIN
             jsonb_build_object(
               'status', 'preinscribed',
               'source', 'direct',
-              'total_cusd_wei', v_total::text
+              'total_USDM_wei', v_total::text
             ));
 
     order_id      := v_order_id;
     shopkeeper_id := v_grp.sk;
-    total_cusd_wei := v_total;
+    total_USDM_wei := v_total;
     purchase_ref  := v_ref;
     RETURN NEXT;
   END LOOP;
@@ -173,8 +173,8 @@ WITH canon AS (
     oi.id AS oi_id,
     oi.order_id,
     (CASE
-       WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-         THEN (p.price_cusd * 1000000000000000000)::numeric(78,0)
+       WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+         THEN (p.price_USDM * 1000000000000000000)::numeric(78,0)
        WHEN COALESCE(NULLIF(oi.currency,''), p.currency) = 'USD'
          THEN (COALESCE(NULLIF(oi.unit_price_cents,0), p.price_cents)::numeric * 10000000000000000)::numeric(78,0)
        WHEN COALESCE(NULLIF(oi.currency,''), p.currency) = 'COP'
@@ -189,17 +189,17 @@ WITH canon AS (
     AND o.escrow_address IS NULL
 )
 UPDATE order_items oi
-   SET unit_price_cusd_wei = c.unit_wei,
-       line_total_cusd_wei = c.unit_wei * c.quantity
+   SET unit_price_USDM_wei = c.unit_wei,
+       line_total_USDM_wei = c.unit_wei * c.quantity
   FROM canon c
  WHERE oi.id = c.oi_id
    AND c.unit_wei > 0;
 
 UPDATE orders o
-   SET total_cusd_wei = s.tot,
-       amount_cusd_wei = s.tot
+   SET total_USDM_wei = s.tot,
+       amount_USDM_wei = s.tot
   FROM (
-    SELECT order_id, SUM(line_total_cusd_wei)::numeric(78,0) AS tot
+    SELECT order_id, SUM(line_total_USDM_wei)::numeric(78,0) AS tot
     FROM order_items
     GROUP BY order_id
   ) s
@@ -207,4 +207,4 @@ UPDATE orders o
    AND o.status IN ('preinscribed','pending')
    AND o.escrow_address IS NULL
    AND s.tot > 0
-   AND o.total_cusd_wei IS DISTINCT FROM s.tot;
+   AND o.total_USDM_wei IS DISTINCT FROM s.tot;

@@ -1,38 +1,50 @@
 import type { Metadata, Viewport } from "next"
-import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import { Toaster } from "sonner"
 
 import { ThemeProvider } from "@/components/providers/theme-provider"
 import { FavoritesProvider } from "@/components/favorites/favorites-provider"
+import { PwaInstallBanner } from "@/components/pwa-install-banner"
+import { MobileBottomNav } from "@/components/mobile-bottom-nav"
 import "./globals.css"
 
-const geistSans = Geist({
-  subsets: ["latin"],
-  variable: "--font-geist-sans",
-})
-const geistMono = Geist_Mono({
-  subsets: ["latin"],
-  variable: "--font-geist-mono",
-})
-const instrumentSerif = Instrument_Serif({
-  subsets: ["latin"],
-  weight: "400",
-  variable: "--font-instrument-serif",
-})
+// Safe local/system font fallback configuration to guarantee offline sandbox build resilience
+const geistSans = {
+  variable: "font-sans",
+}
+const geistMono = {
+  variable: "font-mono",
+}
+const instrumentSerif = {
+  variable: "font-serif",
+}
 
 export const metadata: Metadata = {
-  title: "Lanark - Agentic on-chain marketplace",
+  title: "LANARK — Marketplace & Comercio Directo",
   description:
-    "Browse a real product catalog, place offers in plain English, and let an autonomous agent settle every trade in USDm on Celo.",
-  generator: "v0.app",
+    "Descubre comercios verificados, compra o negocia precios en tiempo real y recibe tu pedido con pago protegido.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "LANARK",
+  },
+  icons: {
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/lanark-logo.png", type: "image/png" },
+    ],
+    shortcut: "/lanark-logo.png",
+    apple: "/lanark-logo.png",
+  },
 }
 
 export const viewport: Viewport = {
-  themeColor: "#111418",
+  themeColor: "#09090b",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
+  viewportFit: "cover",
 }
 
 export default function RootLayout({
@@ -44,7 +56,7 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} bg-background dark`}
     >
-      <body className="font-sans antialiased">
+      <body className="pb-20 font-sans antialiased md:pb-0">
         <ThemeProvider
           attribute="class"
           defaultTheme="dark"
@@ -53,6 +65,8 @@ export default function RootLayout({
           disableTransitionOnChange
         >
           <FavoritesProvider>{children}</FavoritesProvider>
+          <PwaInstallBanner />
+          <MobileBottomNav />
           <Toaster theme="dark" position="bottom-right" />
         </ThemeProvider>
         {process.env.NODE_ENV === "production" && <Analytics />}

@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="${HOME}/.foundry/bin:${PATH:-/usr/bin:/bin}"
 
-CUSD="0x765DE816845861e75A25fCA122bb6898B8B1282a"
+USDM="0x765DE816845861e75A25fCA122bb6898B8B1282a"
 RPC="https://forno.celo.org"
 CHAIN_ID=42220
 RECORD="contracts/deployed-mainnet.json"
@@ -47,15 +47,15 @@ patch_env LANARK_CHAIN_ID "$CHAIN_ID"
 patch_env NEXT_PUBLIC_LANARK_CHAIN_ID "$CHAIN_ID"
 patch_env CELO_RPC_URL "$RPC"
 patch_env NEXT_PUBLIC_CELO_RPC_URL "$RPC"
-patch_env LANARK_SETTLEMENT_TOKEN "$CUSD"
-patch_env NEXT_PUBLIC_LANARK_SETTLEMENT_TOKEN "$CUSD"
+patch_env LANARK_SETTLEMENT_TOKEN "$USDM"
+patch_env NEXT_PUBLIC_LANARK_SETTLEMENT_TOKEN "$USDM"
 
 export PRIVATE_KEY="$(envval PRIVATE_KEY)"
 export LANARK_TREASURY="$(envval LANARK_TREASURY)"
 export LANARK_ARBITER="$(envval LANARK_ARBITER)"
 export LANARK_FACTORY_OWNER="$(envval LANARK_FACTORY_OWNER)"
 export LANARK_FEE_BPS="$(envval LANARK_FEE_BPS)"
-export LANARK_SETTLEMENT_TOKEN="$CUSD"
+export LANARK_SETTLEMENT_TOKEN="$USDM"
 export CELO_RPC_URL="$RPC"
 
 echo "Broadcasting..."
@@ -85,7 +85,7 @@ cat > "$RECORD" <<EOF
   "chainId": $CHAIN_ID,
   "deployedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "deployer": "$DEPLOYER",
-  "settlementToken": "$CUSD",
+  "settlementToken": "$USDM",
   "lanarkFeeCollector": "$FEE",
   "lanarkEscrowFactory": "$FACTORY",
   "deploymentTxHash": "$TX",

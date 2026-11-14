@@ -19,11 +19,11 @@ contract LanarkEscrowTest is Test {
     address seller = address(0x5E11E2);
 
     uint16 constant FEE_BPS = 100; // 1%
-    uint256 constant AMOUNT = 100 ether; // 100 mcUSD (18 decimals)
+    uint256 constant AMOUNT = 100 ether; // 100 mUSDM (18 decimals)
     bytes32 constant ORDER = keccak256("order-1");
 
     function setUp() public {
-        token = new MockERC20("Mock cUSD", "mcUSD", 18);
+        token = new MockERC20("Mock USDM", "mUSDM", 18);
         feeCollector = new LanarkFeeCollector(owner, treasury);
         vm.prank(owner);
         factory = new LanarkEscrowFactory(owner, address(token), address(feeCollector), arbiter, FEE_BPS);

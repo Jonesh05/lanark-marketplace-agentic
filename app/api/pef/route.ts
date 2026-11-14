@@ -8,9 +8,9 @@ export const runtime = 'nodejs'
 const Body = z.object({
   product_id: z.string().uuid(),
   quantity: z.coerce.number().int().min(1).max(10000).default(1),
-  // Price in cUSD wei (18 decimals) as a decimal string — wei can exceed the
+  // Price in USDM wei (18 decimals) as a decimal string — wei can exceed the
   // JS safe-integer range, so it is never a number on the wire.
-  unit_price_cusd_wei: z.string().regex(/^\d{1,30}$/),
+  unit_price_USDM_wei: z.string().regex(/^\d{1,30}$/),
   intent_text: z.string().min(1).max(2000),
   address_hash: z.string().min(1).max(200),
   // TTL for the purchase-execution flash; default 15 minutes.
@@ -25,7 +25,7 @@ export async function POST(req: Request) {
     } catch {
       return NextResponse.json({ ok: false, error: "Invalid request payload" }, { status: 400 })
     }
-    const { product_id, quantity, unit_price_cusd_wei, intent_text, address_hash, ttl_seconds } = parsed
+    const { product_id, quantity, unit_price_USDM_wei, intent_text, address_hash, ttl_seconds } = parsed
 
     const { supabase, createResponse } = await createRouteHandlerClient()
 
@@ -58,7 +58,7 @@ export async function POST(req: Request) {
     if (idempotencyKey) {
       const { data: existing } = await supabase
         .from('purchase_execution_flash')
-        .select('id, status, product_id, quantity, unit_price_cusd_wei, expires_at')
+        .select('id, status, product_id, quantity, unit_price_USDM_wei, expires_at')
         .eq('client_id', user.id)
         .eq('product_id', product_id)
         .eq('status', 'pending')
@@ -82,7 +82,7 @@ export async function POST(req: Request) {
       client_id: user.id,
       product_id,
       quantity,
-      unit_price_cusd_wei,
+      unit_price_USDM_wei,
       address_hash: addressHash,
       intent_text,
       status: 'pending',
@@ -92,7 +92,7 @@ export async function POST(req: Request) {
     const { data, error } = await supabase
       .from('purchase_execution_flash')
       .insert([payload])
-      .select('id, status, product_id, quantity, unit_price_cusd_wei, expires_at, created_at')
+      .select('id, status, product_id, quantity, unit_price_USDM_wei, expires_at, created_at')
       .single()
     if (error) {
       console.error("[pef] insert error:", error)

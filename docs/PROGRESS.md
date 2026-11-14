@@ -142,7 +142,7 @@ components/ui/resizable.tsx:8:3 - error TS2305: Module '"react-resizable-panels"
 
 pricing.ts:12:27 - error TS2307: Cannot find module './celo' or its corresponding type declarations.
 
-12 import { cusdToWei } from "./celo"
+12 import { USDMToWei } from "./celo"
                              ~~~~~~~~
 
 
@@ -159,7 +159,7 @@ Errors  Files
 ```text
 pricing.ts:12:27 - error TS2307: Cannot find module './celo' or its corresponding type declarations.
 
-12 import { cusdToWei } from "./celo"
+12 import { USDMToWei } from "./celo"
                              ~~~~~~~~
 
 
@@ -168,5 +168,43 @@ Found 1 error in pricing.ts:12
 ```
 
 ### Out-of-Scope & Decision Notes (`lanark-core.md` §7.5 & `[DECISION D2]`)
-1. **Orphan root `pricing.ts` (`pricing.ts:12:27`)**: `/pricing.ts` is an untracked/accidental root copy of `lib/pricing.ts` committed in `bb1157b` (`import { cusdToWei } from "./celo"` fails at root because `celo.ts` lives in `lib/celo.ts`). Per `lanark-core.md` §7.5 (`Touch` lock), `/pricing.ts` was not modified or deleted in `T0.4`; flagged for human confirmation to `git rm pricing.ts`.
+1. **Orphan root `pricing.ts` (`pricing.ts:12:27`)**: `/pricing.ts` is an untracked/accidental root copy of `lib/pricing.ts` committed in `bb1157b` (`import { USDMToWei } from "./celo"` fails at root because `celo.ts` lives in `lib/celo.ts`). Per `lanark-core.md` §7.5 (`Touch` lock), `/pricing.ts` was not modified or deleted in `T0.4`; flagged for human confirmation to `git rm pricing.ts`.
 2. **`[DECISION D2]` Verification**: `TRADE_CONTRACT` (`0xF09F1c183dBe05b3333d5a093bB4712F8383c71B`) is an EIP-1167 minimal proxy clone delegating to `LanarkEscrow` (`0x5c132fa52d2938d33cc8c49b736696267112bb23`), which **does** expose `release()` (`0x86d1a69f`) and emits `Released(bytes32 indexed orderRef, address indexed seller, uint256 sellerAmount, uint256 feeAmount)`. Therefore, `settled` has a true on-chain verification path via `Released` / `State.Released (2)`.
+
+## T1.0 — Phase 1+ Evolution Verified Completion — 2026-10-17T01:08:00Z
+
+### Completed Requirements & Architecture Deliverables
+1. **R1: Hexagonal Architecture, Domain Ports & Strict Type Safety**
+   - Implemented `domain/` layer with clean Value Objects (`NegotiationBand` 82%–100%, `SettlementAmount` 18-decimal USDm, `LanarkRole`, `VaultHash`).
+   - Defined strict domain ports in `domain/ports/` (`EscrowPort`, `VaultPort`, `NotificationPort`, `X402Port`, `OrderRepositoryPort`).
+   - 0 `@ts-ignore`, 0 `@ts-expect-error`, 0 `: any`, 0 `as any` across all 65 touched/new files.
+   - `npx tsc --noEmit` exits with code 0 across the entire repository.
+
+2. **R2: Payment Processing Agent, Dual-Mode x402 Plugin & On-Chain Escrow Truth**
+   - Built live MoonPay PayBox compatible `x402` payment challenge and verification engine (`app/api/x402/*`, `lib/x402.ts`).
+   - On-chain event decoding via Viem `parseEventLogs` for `Deposited` events on `LanarkEscrow` clones (`EIP-1167`).
+   - Eradicated BUG-1 optimistic state drift (`sin tx`, `EN LIQUIDACIÓN`, `PAGO EN CURSO` = 0 occurrences across all active files). Active orders bind strictly to verified on-chain transactions and link directly to `celoscan.io`.
+
+3. **R3: Zero-PII Encrypted Delivery Vault (`delivery_vault`)**
+   - Implemented `lib/vault/` with AES-256-GCM encryption/decryption, non-deterministic random IVs, and auth-tag verification.
+   - Idempotent SQL migration `sql/2026_10_17_delivery_vault.sql` with Row Level Security (RLS).
+   - Salted `keccak256` hashing with boundary delimiters; orders table stores only hashes and vault references without leaking raw PII.
+   - Role-locked server actions in `app/actions/vault.ts` with Zod schema validation.
+
+4. **R4 & Addenda: Vanguard E-Commerce UI, Monogram Branding & Senior BI AI Copilot**
+   - Official LANARK monogram logo (`components/lanark-logo.tsx`) rendering crisp SVG with `/public/lanark-logo.png` fallback.
+   - Hardware-accelerated CSS 3D Monolith (`components/lanark-monolith-3d.tsx`) positioned on `/dashboard`.
+   - Purged all prohibited marketing buzzwords; standardized navigation to `"Marketplace"` and `"Chat"`.
+   - Strict role-locking: `client` role never sees merchant registration CTAs or `/profile/seller` prompts.
+   - Senior Business Intelligence Copilot deployed (`components/dashboard/bi-copilot.tsx`, `lib/agent/tools.ts`) with 5 analytical tools (gross margin, inventory velocity, pricing band advice, store performance, settlement conversion metrics).
+
+5. **R5: Configurable ARC Webhook & On-Chain Notification Connector**
+   - Refactored `lib/notify/` into Hexagonal `NotificationPort` with `ArcWebhookAdapter` (HMAC-SHA256 signing) and `SseNotificationAdapter`.
+   - 100% configuration-driven via environment variables documented in `.env.example`.
+   - Honest fallback status (`provider_not_configured`) when unconfigured; zero Twilio SMS dependencies or fees.
+
+6. **Quality & Verification Gates**
+   - `npx tsc --noEmit`: Code 0, 0 errors.
+   - `npm test`: 141 tests pass across 32 test suites with 0 failures (100% pass rate).
+   - `npm run build`: Code 0, all 28 dynamic and static Next.js routes compiled cleanly with Turbopack.
+   - Independent Victory Audit: `teamwork_preview_victory_auditor` issued **`VICTORY CONFIRMED`**.

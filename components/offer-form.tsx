@@ -10,13 +10,13 @@ import type { Product } from "@/lib/types"
 
 export function OfferForm({ product }: { product: Product }) {
   const [pending, startTransition] = useTransition()
-  // Quote: cUSD is a USD stablecoin, so for USD-priced listings the
+  // Quote: USDM is a USD stablecoin, so for USD-priced listings the
   // starting suggestion is simply the listing price. For COP-priced
   // listings we approximate at 4000 COP / 1 USD - the agent can refine.
   const usdRate = product.currency === "COP" ? 4000 : 1
-  const suggestedCusd = +(product.price_cents / 100 / usdRate).toFixed(2)
+  const suggestedUSDM = +(product.price_cents / 100 / usdRate).toFixed(2)
   const [qty, setQty] = useState(1)
-  const [amount, setAmount] = useState(suggestedCusd.toString())
+  const [amount, setAmount] = useState(suggestedUSDM.toString())
 
   return (
     <form
@@ -48,12 +48,12 @@ export function OfferForm({ product }: { product: Product }) {
           />
         </div>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="amount_cusd" className="text-[11px] uppercase tracking-widest text-muted-foreground">
+          <Label htmlFor="amount_USDM" className="text-[11px] uppercase tracking-widest text-muted-foreground">
             Offer in USDm
           </Label>
           <Input
-            id="amount_cusd"
-            name="amount_cusd"
+            id="amount_USDM"
+            name="amount_USDM"
             type="number"
             min="0.01"
             step="0.01"

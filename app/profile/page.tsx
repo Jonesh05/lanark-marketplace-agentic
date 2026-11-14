@@ -4,6 +4,9 @@ import { SiteHeader } from "@/components/site-header"
 import { ProfileSettings } from "@/components/profile/profile-settings"
 import type { Profile, Store } from "@/lib/types"
 
+import Link from "next/link"
+import { Button } from "@/components/ui/button"
+
 export const dynamic = "force-dynamic"
 
 export default async function ProfilePage() {
@@ -39,6 +42,30 @@ export default async function ProfilePage() {
   return (
     <div className="min-h-svh">
       <SiteHeader />
+      {profileData.role !== "shopkeeper" && (
+        <div className="mx-auto max-w-3xl px-4 pt-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 p-4">
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Acciones de Cliente:</span>
+              <span className="font-mono text-xs text-foreground font-semibold">Compras & Pedidos</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild size="sm" variant="outline">
+                <Link href="/dashboard">Historial de Pedidos</Link>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/cart">Carrito</Link>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/favorites">Favoritos</Link>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/wallet">Billetera</Link>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       <ProfileSettings
         profile={profileData}
         store={(store ?? null) as Store | null}

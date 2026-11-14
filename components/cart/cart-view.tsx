@@ -1,11 +1,12 @@
 "use client"
 
 import * as React from "react"
+import { useRef, useTransition } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 import { formatPrice } from "@/lib/format"
-import { productCusd, COP_PER_USD } from "@/lib/pricing"
+import { productUSDM, COP_PER_USD } from "@/lib/pricing"
 import { SETTLEMENT_SYMBOL } from "@/lib/celo"
 import { OPERATIONAL_SYMBOL } from "@/lib/currency"
 import { checkoutCart, authorizeOrder } from "@/app/actions/checkout"
@@ -24,6 +25,7 @@ type Group = {
   shopkeeper_id: string
   store_name: string
   store_slug: string | null
+  prep_time_minutes?: number
   lines: Line[]
 }
 
@@ -35,14 +37,18 @@ function lineTotal(l: Line) {
 export default function CartView({
   groups: initial,
   defaultAddress = "",
+  savedPhone = null,
 }: {
   groups: Group[]
   defaultAddress?: string
+  savedPhone?: string | null
 }) {
   const router = useRouter()
   const [groups, setGroups] = React.useState<Group[]>(initial)
-  const [address, setAddress] = React.useState(defaultAddress)
+  const [shipping, setShipping] = React.useState(defaultAddress)
   const [placing, setPlacing] = React.useState(false)
+  const [isPending, startTransition] = useTransition()
+  const submittingRef = useRef(false)
   const [pendingId, setPendingId] = React.useState<string | null>(null)
 
   const empty = groups.every((g) => g.lines.length === 0)
@@ -166,18 +172,18 @@ export default function CartView({
       totals.set(l.currency, (totals.get(l.currency) ?? 0) + lineTotal(l))
 
   // Operational settlement total: every line, regardless of native currency,
-  // projects onto the same cUSD rail (USDm) and its peso view (COPm). This is
+  // projects onto the same USDM rail (USDm) and its peso view (COPm). This is
   // the amount the escrow actually moves on-chain.
-  const settlementCusd = groups.reduce(
+  const settlementUSDM = groups.reduce(
     (s, g) =>
       s +
       g.lines.reduce(
-        (ls, l) => ls + productCusd(l.unit_price_cents, l.currency) * l.quantity,
+        (ls, l) => ls + productUSDM(l.unit_price_cents, l.currency) * l.quantity,
         0,
       ),
     0,
   )
-  const settlementCop = Math.round(settlementCusd * COP_PER_USD)
+  const settlementCop = Math.round(settlementUSDM * COP_PER_USD)
 
   return (
     <div className="grid gap-8 lg:grid-cols-[1fr_320px]">
@@ -305,7 +311,7 @@ export default function CartView({
           <div className="flex items-center justify-between text-sm font-semibold">
             <span className="text-muted-foreground">Liquidación</span>
             <span className="font-mono tabular-nums">
-              {settlementCusd.toFixed(2)} {SETTLEMENT_SYMBOL}
+              {settlementUSDM.toFixed(2)} {SETTLEMENT_SYMBOL}
             </span>
           </div>
           <div className="flex items-center justify-between text-[11px] text-muted-foreground/80">

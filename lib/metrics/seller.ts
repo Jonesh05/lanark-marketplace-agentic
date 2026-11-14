@@ -49,6 +49,16 @@ export interface SellerMetrics {
   criticalInventory: { id: string; title: string; stock: number }[]
 }
 
+type OrderWithLegacyCols = Order & {
+  total_cusd_wei?: string | null
+  amount_cusd_wei?: string | null
+}
+
+type OrderItemWithLegacyCols = OrderItem & {
+  line_total_cusd_wei?: string | null
+  unit_price_cusd_wei?: string | null
+}
+
 /** numeric(wei) strings represent integers; take the integer part defensively. */
 const ZERO = BigInt(0)
 
@@ -64,8 +74,13 @@ function toWei(v: string | null | undefined): bigint {
 }
 
 function orderWei(o: Order): bigint {
-  // total_cusd_wei is the cart-level total; fall back to the single-line amount.
-  return toWei(o.total_cusd_wei ?? o.amount_cusd_wei)
+  // total_USDM_wei is the cart-level total; fall back to the single-line amount.
+  return toWei(
+    o.total_USDM_wei ??
+      (o as OrderWithLegacyCols).total_cusd_wei ??
+      o.amount_USDM_wei ??
+      (o as OrderWithLegacyCols).amount_cusd_wei,
+  )
 }
 
 function startOfUtcDay(ms: number): number {
@@ -79,6 +94,10 @@ export function computeSellerMetrics(
   products: Product[],
   now: number = Date.now(),
 ): SellerMetrics {
+  orders = Array.isArray(orders) ? orders : []
+  items = Array.isArray(items) ? items : []
+  products = Array.isArray(products) ? products : []
+
   const todayStart = startOfUtcDay(now)
   const weekStart = now - 7 * DAY_MS
 
@@ -137,7 +156,9 @@ export function computeSellerMetrics(
       revenue: ZERO,
     }
     prev.units += it.quantity ?? 0
-    prev.revenue += toWei(it.line_total_cusd_wei)
+    prev.revenue += toWei(
+      it.line_total_USDM_wei ?? (it as OrderItemWithLegacyCols).line_total_cusd_wei,
+    )
     agg.set(it.product_id, prev)
   }
 

@@ -6,10 +6,13 @@ import * as Sentry from "@sentry/nextjs"
 // they live here and not in instrumentation.ts. No-op unless the DSN is set.
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-  sendDefaultPii: true,
-  tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
-  // Session Replay: 10% of all sessions, 100% of sessions with an error.
-  replaysSessionSampleRate: 0.1,
+  // No IPs/cookies/headers: wallet addresses and session data stay out of
+  // third-party telemetry.
+  sendDefaultPii: false,
+  tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.05,
+  // Session Replay: every replay chunk goes through the /monitoring tunnel,
+  // which is a billed Vercel Function. Record only sessions with an error.
+  replaysSessionSampleRate: 0,
   replaysOnErrorSampleRate: 1.0,
   enableLogs: true,
   integrations: [Sentry.replayIntegration()],

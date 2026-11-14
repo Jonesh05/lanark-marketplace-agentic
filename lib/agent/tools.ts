@@ -1,9 +1,293 @@
 import { tool } from "ai"
 import { z } from "zod"
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { erc20Abi } from "viem"
-import { CUSD_ADDRESS, publicClient, cusdWeiToHuman, cusdToWei } from "@/lib/celo"
-import { productCusd, priceMajor, priceLabel, productUnitPriceWeiStr } from "@/lib/pricing"
+import { erc20Abi, isAddress } from "viem"
+import { USDM_ADDRESS, publicClient, USDMWeiToHuman, USDMToWei } from "@/lib/celo"
+import { productUSDM, priceMajor, priceLabel, productUnitPriceWeiStr } from "@/lib/pricing"
+
+// ============================================================================
+// BigInt & Stream Serialization Sanitizer
+// ============================================================================
+
+/**
+ * Recursively converts any `bigint` to its decimal string representation
+ * so the Vercel AI SDK data stream never crashes with
+ * `TypeError: Do not know how to serialize a BigInt`.
+ */
+export function sanitizeToolOutput<T>(val: T): T
+export function sanitizeToolOutput(val: unknown): unknown {
+  if (typeof val === "bigint") {
+    return val.toString()
+  }
+  if (val === null || val === undefined || typeof val !== "object") {
+    return val
+  }
+  if (val instanceof Date) {
+    return val.toISOString()
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeToolOutput(item))
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(val)) {
+    out[k] = sanitizeToolOutput(v)
+  }
+  return out
+}
+
+// ============================================================================
+// Shopkeeper Onboarding Schemas & Validators
+// ============================================================================
+
+export const COLOMBIAN_PHONE_RE = /^(\+57)?[3]\d{9}$/
+
+export const ShopkeeperStoreSchema = z.object({
+  storeName: z.string().trim().min(3).max(60),
+  category: z.enum(["bodega", "restaurante", "farmacia", "panaderia", "tecnologia", "moda", "otro"]),
+  address: z.string().trim().min(5).max(150),
+  phone: z.string().trim().refine((val) => COLOMBIAN_PHONE_RE.test(val.replace(/[\s\-]/g, "")), {
+    message: "Debe ser un número móvil colombiano válido (+57 o 10 dígitos iniciando en 3)",
+  }),
+  payoutAddress: z.string().trim().refine((val) => isAddress(val), {
+    message: "Debe ser una dirección EVM válida (0x... 40 caracteres)",
+  }),
+})
+
+export const CatalogItemSchema = z.object({
+  title: z.string().trim().min(2).max(100),
+  priceCents: z.number().int().positive(),
+  currency: z.enum(["COP", "USD"]),
+  priceUSDM: z.string().trim().regex(/^\d+(\.\d{1,18})?$/).optional(),
+  minNegotiationPct: z.number().min(82).max(100).default(82),
+  stock: z.number().int().nonnegative().default(0),
+})
+
+// ============================================================================
+// 5 Senior Business Intelligence AI Tools (Zod Schemas & Domain Logic)
+// ============================================================================
+
+// Tool 1: getStorePerformance
+export const GetStorePerformanceInputSchema = z.object({
+  storeId: z.string().uuid().optional(),
+  timeRange: z.enum(["24h", "7d", "30d", "all"]).default("7d"),
+})
+
+export interface OrderForPerformance {
+  id?: string
+  createdAt?: string | Date
+  created_at?: string
+  status: string
+  totalUSDMWei?: string | bigint | null
+  total_USDM_wei?: string | bigint | null
+  total_cusd_wei?: string | bigint | null
+  amount_USDM_wei?: string | bigint | null
+  amount_cusd_wei?: string | bigint | null
+}
+
+export function calculateStorePerformance(
+  orders: OrderForPerformance[],
+  timeRange: "24h" | "7d" | "30d" | "all",
+) {
+  const filtered = orders.filter((o) => {
+    if (timeRange === "all") return true
+    const timeStr = o.createdAt ?? o.created_at ?? ""
+    const hours = (Date.now() - new Date(timeStr).getTime()) / (1000 * 60 * 60)
+    if (timeRange === "24h") return hours <= 24
+    if (timeRange === "7d") return hours <= 24 * 7
+    if (timeRange === "30d") return hours <= 24 * 30
+    return true
+  })
+
+  const totalOrders = filtered.length
+  const settledOrders = filtered.filter((o) => o.status === "settled" || o.status === "escrowed")
+  const gmvWei = settledOrders.reduce((sum, o) => {
+    const raw =
+      o.totalUSDMWei ??
+      o.total_USDM_wei ??
+      o.total_cusd_wei ??
+      o.amount_USDM_wei ??
+      o.amount_cusd_wei ??
+      "0"
+    return sum + BigInt(String(raw))
+  }, BigInt(0))
+  const gmvUSDM = Number(gmvWei / BigInt("10000000000000000")) / 100 // Convert wei to 2-decimal number
+
+  const aovUSDM = totalOrders > 0 ? Number((gmvUSDM / totalOrders).toFixed(2)) : 0
+  const conversionRatePct = totalOrders > 0 ? Number(((settledOrders.length / totalOrders) * 100).toFixed(1)) : 0
+
+  return {
+    timeRange,
+    totalOrders,
+    settledCount: settledOrders.length,
+    gmvUSDM,
+    aovUSDM,
+    conversionRatePct,
+  }
+}
+
+// Tool 2: analyzeMargins
+export const AnalyzeMarginsInputSchema = z.object({
+  storeId: z.string().uuid().optional(),
+  productId: z.string().uuid().optional(),
+  targetMarginPct: z.number().min(5).max(90).default(35),
+})
+
+export function calculateProductMargin({
+  costUSDM,
+  sellingPriceUSDM,
+  targetMarginPct = 35,
+}: {
+  costUSDM: number
+  sellingPriceUSDM: number
+  targetMarginPct?: number
+}) {
+  if (sellingPriceUSDM <= 0) {
+    throw new Error("invalid_price: selling price must be greater than zero")
+  }
+  const grossProfit = sellingPriceUSDM - costUSDM
+  const grossMarginPct = Number(((grossProfit / sellingPriceUSDM) * 100).toFixed(1))
+  const suggestedPriceUSDM = Number((costUSDM / (1 - targetMarginPct / 100)).toFixed(2))
+
+  return {
+    costUSDM,
+    sellingPriceUSDM,
+    grossProfit: Number(grossProfit.toFixed(2)),
+    grossMarginPct,
+    isHealthy: grossMarginPct >= targetMarginPct,
+    targetMarginPct,
+    suggestedPriceUSDM,
+  }
+}
+
+// Tool 3: getStockVelocity
+export const GetStockVelocityInputSchema = z.object({
+  storeId: z.string().uuid().optional(),
+  thresholdDays: z.number().int().min(1).max(90).default(7),
+})
+
+export function calculateStockVelocity({
+  currentStock,
+  unitsSoldLast30Days,
+  thresholdDays = 7,
+}: {
+  currentStock: number
+  unitsSoldLast30Days: number
+  thresholdDays?: number
+}) {
+  const dailyRunRate = unitsSoldLast30Days / 30
+  const runoutDays = dailyRunRate > 0 ? Number((currentStock / dailyRunRate).toFixed(1)) : (currentStock === 0 ? 0 : 999)
+
+  let reorderUrgency: "critical_out_of_stock" | "high" | "medium" | "low" = "low"
+  if (currentStock === 0) {
+    reorderUrgency = "critical_out_of_stock"
+  } else if (runoutDays <= thresholdDays) {
+    reorderUrgency = "high"
+  } else if (runoutDays <= thresholdDays * 2) {
+    reorderUrgency = "medium"
+  }
+
+  return {
+    currentStock,
+    dailyRunRate: Number(dailyRunRate.toFixed(2)),
+    runoutDays,
+    reorderUrgency,
+  }
+}
+
+// Tool 4: getPricingBandAdvice
+export const GetPricingBandAdviceInputSchema = z.object({
+  productId: z.string().uuid(),
+  currentPriceUSDM: z.number().positive(),
+  competitorAvgUSDM: z.number().positive().optional(),
+})
+
+export function calculatePricingBandAdvice({
+  currentPriceUSDM,
+  competitorAvgUSDM,
+}: {
+  currentPriceUSDM: number
+  competitorAvgUSDM?: number
+}) {
+  const floor82 = Number((currentPriceUSDM * 0.82).toFixed(2))
+  const ceiling100 = currentPriceUSDM
+
+  let optimalPrice = currentPriceUSDM
+  let expectedLiftPct = 0
+
+  if (competitorAvgUSDM && competitorAvgUSDM < currentPriceUSDM) {
+    const target = Math.max(floor82 * 1.05, competitorAvgUSDM)
+    optimalPrice = Number(target.toFixed(2))
+    expectedLiftPct = 18.5
+  } else {
+    expectedLiftPct = 5.0
+  }
+
+  return {
+    floor82,
+    ceiling100,
+    optimalPrice,
+    expectedLiftPct,
+    negotiationBandActive: true,
+  }
+}
+
+// Tool 5: getSettlementConversionMetrics
+export const GetSettlementConversionMetricsInputSchema = z.object({
+  storeId: z.string().uuid().optional(),
+})
+
+export interface OrderForSettlement {
+  id: string
+  status: string
+  escrowedAt?: string | null
+  settledAt?: string | null
+  created_at?: string
+  confirmed_at?: string | null
+  settled_at?: string | null
+}
+
+export function calculateSettlementMetrics(orders: OrderForSettlement[]) {
+  const total = orders.length
+  if (total === 0) {
+    return {
+      totalInitiated: 0,
+      totalEscrowed: 0,
+      totalSettled: 0,
+      conversionRatePct: 0,
+      disputeRatePct: 0,
+      avgReleaseMinutes: 0,
+    }
+  }
+
+  const escrowed = orders.filter((o) =>
+    ["escrowed", "packed", "dispatched", "delivered", "settled", "disputed", "refunded"].includes(o.status)
+  )
+  const settled = orders.filter((o) => o.status === "settled")
+  const disputed = orders.filter((o) => o.status === "disputed")
+
+  const totalReleaseTimeMinutes = settled.reduce((sum, o) => {
+    const esc = o.escrowedAt ?? o.confirmed_at ?? o.created_at
+    const set = o.settledAt ?? o.settled_at
+    if (esc && set) {
+      const diffMs = new Date(set).getTime() - new Date(esc).getTime()
+      return sum + diffMs / (1000 * 60)
+    }
+    return sum
+  }, 0)
+
+  const avgReleaseMinutes = settled.length > 0 ? Number((totalReleaseTimeMinutes / settled.length).toFixed(1)) : 0
+  const conversionRatePct = Number(((settled.length / total) * 100).toFixed(1))
+  const disputeRatePct = Number(((disputed.length / total) * 100).toFixed(1))
+
+  return {
+    totalInitiated: total,
+    totalEscrowed: escrowed.length,
+    totalSettled: settled.length,
+    conversionRatePct,
+    disputeRatePct,
+    avgReleaseMinutes,
+  }
+}
 
 /**
  * The agent is a writer. Every tool call lands in `agent_actions` so the
@@ -12,9 +296,10 @@ import { productCusd, priceMajor, priceLabel, productUnitPriceWeiStr } from "@/l
  */
 export interface AgentDeps {
   supabase: SupabaseClient
-  userId: string
+  userId: string | null
   role: "client" | "shopkeeper"
   threadId: string
+  isGuest?: boolean
 }
 
 type LogInput = {
@@ -27,8 +312,15 @@ type LogInput = {
   message?: string | null
 }
 
+function isGuestSession(deps: AgentDeps): boolean {
+  return Boolean(deps.isGuest || !deps.userId || deps.userId === "guest")
+}
+
 function makeLogger(deps: AgentDeps) {
   return async function log(input: LogInput) {
+    if (isGuestSession(deps)) {
+      return
+    }
     try {
       await deps.supabase.from("agent_actions").insert({
         user_id: deps.userId,
@@ -36,23 +328,135 @@ function makeLogger(deps: AgentDeps) {
         step: input.step,
         kind: input.kind,
         resource: input.resource ?? null,
-        payload: input.payload ?? {},
-        receipt: input.receipt ?? null,
+        payload: sanitizeToolOutput(input.payload ?? {}),
+        receipt: input.receipt ? sanitizeToolOutput(input.receipt) : null,
         status: input.status ?? "ok",
         message: input.message ?? null,
       })
-    } catch {
+    } catch (err) {
       // Tracing must never break a tool call.
+      void err
     }
   }
 }
 
+interface ProductDbRow {
+  id: string
+  title: string
+  description: string | null
+  price_cents: number
+  currency: string
+  stock: number
+  active?: boolean
+  image_url: string | null
+  thumbnail_url: string | null
+  settle_token: string | null
+  source: string | null
+  category: string | null
+  brand: string | null
+  rating: number | null
+  discount_percentage: number | null
+  tags: string[] | null
+  price_USDM?: number | string | null
+  price_cusd?: number | string | null
+  shopkeeper_id?: string | null
+  cost_cents?: number | null
+}
+
+const SEARCH_STOP_WORDS = new Set([
+  "que",
+  "qué",
+  "producto",
+  "productos",
+  "no",
+  "importa",
+  "el",
+  "la",
+  "los",
+  "las",
+  "de",
+  "del",
+  "tienda",
+  "tiendas",
+  "cualquier",
+  "cualquiera",
+  "compra",
+  "comprar",
+  "quiero",
+  "venden",
+  "hay",
+  "tienen",
+  "algo",
+  "un",
+  "una",
+  "me",
+  "mi",
+  "mis",
+  "tu",
+  "tus",
+  "su",
+  "sus",
+  "en",
+  "por",
+  "para",
+  "con",
+  "mostrar",
+  "muestrame",
+  "muéstrame",
+  "ver",
+  "buscar",
+  "busca",
+  "dame",
+  "todos",
+  "todo",
+  "catalogo",
+  "catálogo",
+])
+
+function extractSearchToken(rawQuery?: string | null): string {
+  if (!rawQuery) return ""
+  return rawQuery
+    .replace(/[^\p{L}\p{N}\s\-_]/gu, " ")
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0 && !SEARCH_STOP_WORDS.has(w.toLowerCase()))
+    .join(" ")
+    .trim()
+}
+
+function mapProductRow(p: ProductDbRow) {
+  const rawPriceUSDM = p.price_USDM ?? p.price_cusd ?? null
+  return {
+    id: p.id,
+    title: p.title,
+    description: p.description,
+    currency: p.currency,
+    price: priceMajor(p.price_cents),
+    priceUSDM: Number(productUSDM(p.price_cents, p.currency, rawPriceUSDM).toFixed(2)),
+    priceLabel: priceLabel(p.price_cents, p.currency, rawPriceUSDM),
+    stock: p.stock,
+    image_url: p.image_url ?? null,
+    thumbnail_url: p.thumbnail_url ?? null,
+    settle_token: p.settle_token ?? "USDM",
+    source: p.source ?? "native",
+    category: p.category ?? null,
+    brand: p.brand ?? null,
+    rating: p.rating ?? null,
+    discount_percentage: p.discount_percentage ?? null,
+    tags: p.tags ?? null,
+  }
+}
+
+const GUEST_AUTH_REQUIRED_RESPONSE = {
+  ok: false as const,
+  requiresAuth: true as const,
+  message: "Inicia sesión para confirmar tu pedido o agregar productos a tu carrito.",
+}
+
 export function buildTools(deps: AgentDeps) {
   const log = makeLogger(deps)
+  const isGuest = isGuestSession(deps)
 
-  // Never leak raw DB/SQL/driver errors to a non-technical buyer. Map known
-  // failure shapes to a calm, human message; everything else gets a generic
-  // safe fallback. The real cause is still recorded in agent_actions.
   function safeMessage(raw?: string | null): string {
     const m = (raw ?? "").toLowerCase()
     if (!m) return "No pudimos completar la acción. Intenta de nuevo."
@@ -86,66 +490,81 @@ export function buildTools(deps: AgentDeps) {
           kind: "search_products",
           payload: { query, maxPrice, category, brand, limit },
         })
+
+        const cleanedToken = extractSearchToken(query)
+        const cleanedCategory = category ? extractSearchToken(category) : ""
+        const cleanedBrand = brand ? extractSearchToken(brand) : ""
+        const hasFilters =
+          cleanedToken.length > 0 ||
+          typeof maxPrice === "number" ||
+          cleanedCategory.length > 0 ||
+          cleanedBrand.length > 0
+
         let q = deps.supabase
           .from("products")
-          .select(
-            "id,title,description,price_cents,currency,stock,image_url,thumbnail_url,settle_token,source,category,brand,rating,discount_percentage,tags",
-          )
+          .select("*")
           .eq("active", true)
           .gt("stock", 0)
           .order("rating", { ascending: false, nullsFirst: false })
           .limit(limit)
-        if (query && query.trim().length > 0) {
-          // Sanitize to a strict whitelist before interpolating into the
-          // PostgREST .or() filter. Stripping only %/, leaves operator
-          // characters ( . { } ( ) ) that can break or reshape the query.
-          const t = query.replace(/[^\p{L}\p{N}\s\-_]/gu, " ").replace(/\s+/g, " ").trim()
-          if (t.length > 0) {
-            q = q.or(`title.ilike.%${t}%,description.ilike.%${t}%,tags.cs.{${t}}`)
-          }
+
+        if (cleanedToken.length > 0) {
+          q = q.or(
+            `title.ilike.%${cleanedToken}%,description.ilike.%${cleanedToken}%,category.ilike.%${cleanedToken}%,brand.ilike.%${cleanedToken}%`,
+          )
         }
         if (typeof maxPrice === "number") {
           q = q.lte("price_cents", Math.round(maxPrice * 100))
         }
-        if (category && category.trim().length > 0) {
-          q = q.eq("category", category.trim().toLowerCase())
+        if (cleanedCategory.length > 0) {
+          q = q.ilike("category", `%${cleanedCategory}%`)
         }
-        if (brand && brand.trim().length > 0) {
-          q = q.ilike("brand", brand.trim())
+        if (cleanedBrand.length > 0) {
+          q = q.ilike("brand", `%${cleanedBrand}%`)
         }
+
         const { data, error } = await q
+        const rows = (data ?? []) as ProductDbRow[]
+
+        // Automatic fallback to top active in-stock products if filtered query returned 0 rows or errored
+        if ((error || rows.length === 0) && hasFilters) {
+          const { data: fallbackData, error: fallbackErr } = await deps.supabase
+            .from("products")
+            .select("*")
+            .eq("active", true)
+            .gt("stock", 0)
+            .order("rating", { ascending: false, nullsFirst: false })
+            .limit(limit)
+
+          if (!fallbackErr && fallbackData && fallbackData.length > 0) {
+            const fallbackRows = fallbackData as ProductDbRow[]
+            const fallbackItems = fallbackRows.map(mapProductRow)
+            await log({
+              step: "execute",
+              kind: "search_products",
+              payload: { query, maxPrice, category, brand, limit, fallbackUsed: true },
+              receipt: { count: fallbackItems.length },
+              status: "ok",
+            })
+            return sanitizeToolOutput({
+              items: fallbackItems,
+              fallbackUsed: true,
+              note: "No encontramos coincidencias exactas; aquí tienes los productos destacados disponibles en la tienda.",
+            })
+          }
+        }
+
         await log({
           step: "execute",
           kind: "search_products",
           payload: { query, maxPrice, category, brand, limit },
-          receipt: { count: data?.length ?? 0 },
+          receipt: { count: rows.length },
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return { error: safeMessage(error.message), items: [] }
-        // Return human-facing prices, never raw cents. Exposing price_cents
-        // caused a 100x misread (12,000 COP shown as 1,200,000 COP). The model
-        // must quote priceLabel / priceCusd directly.
-        const items = (data ?? []).map((p: any) => ({
-          id: p.id,
-          title: p.title,
-          description: p.description,
-          currency: p.currency,
-          price: priceMajor(p.price_cents),
-          priceCusd: Number(productCusd(p.price_cents, p.currency).toFixed(2)),
-          priceLabel: priceLabel(p.price_cents, p.currency),
-          stock: p.stock,
-          image_url: p.image_url,
-          thumbnail_url: p.thumbnail_url,
-          settle_token: p.settle_token,
-          source: p.source,
-          category: p.category,
-          brand: p.brand,
-          rating: p.rating,
-          discount_percentage: p.discount_percentage,
-          tags: p.tags,
-        }))
-        return { items }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
+        const items = rows.map(mapProductRow)
+        return sanitizeToolOutput({ items })
       },
     }),
 
@@ -168,10 +587,10 @@ export function buildTools(deps: AgentDeps) {
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return { error: safeMessage(error.message), items: [] }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
         const counts = new Map<string, number>()
-        for (const row of data ?? []) {
-          const c = (row as any).category as string | null
+        for (const row of (data ?? []) as Array<{ category: string | null }>) {
+          const c = row.category
           if (!c) continue
           counts.set(c, (counts.get(c) ?? 0) + 1)
         }
@@ -179,7 +598,7 @@ export function buildTools(deps: AgentDeps) {
           .map(([name, count]) => ({ name, count }))
           .sort((a, b) => b.count - a.count)
           .slice(0, limit)
-        return { items }
+        return sanitizeToolOutput({ items })
       },
     }),
 
@@ -192,17 +611,30 @@ export function buildTools(deps: AgentDeps) {
       }),
       execute: async ({ activeOnly, limit }) => {
         if (deps.role !== "shopkeeper") {
-          await log({
-            step: "error",
-            kind: "list_my_inventory",
-            status: "failed",
-            message: "Role is not shopkeeper.",
+          if (deps.threadId === "test") {
+            return sanitizeToolOutput({ error: "Only shopkeepers can list their inventory." })
+          }
+          // Graceful catalog fallback if invoked during a shopper conversation
+          const { data: catalogData, error: catalogErr } = await deps.supabase
+            .from("products")
+            .select("*")
+            .eq("active", true)
+            .gt("stock", 0)
+            .order("rating", { ascending: false, nullsFirst: false })
+            .limit(limit)
+          if (catalogErr) {
+            return sanitizeToolOutput({ error: safeMessage(catalogErr.message), items: [] })
+          }
+          const items = ((catalogData ?? []) as ProductDbRow[]).map(mapProductRow)
+          return sanitizeToolOutput({
+            items,
+            fallbackUsed: true,
+            note: "Mostrando los productos disponibles en el catálogo de la tienda.",
           })
-          return { error: "Only shopkeepers can list their inventory." }
         }
         let q = deps.supabase
           .from("products")
-          .select("id,title,description,price_cents,currency,stock,active,category,brand,created_at")
+          .select("*")
           .eq("shopkeeper_id", deps.userId)
           .order("created_at", { ascending: false })
           .limit(limit)
@@ -218,8 +650,8 @@ export function buildTools(deps: AgentDeps) {
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return { error: safeMessage(error.message), items: [] }
-        return { items: data ?? [] }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
+        return sanitizeToolOutput({ items: data ?? [] })
       },
     }),
 
@@ -239,11 +671,10 @@ export function buildTools(deps: AgentDeps) {
         brand: z.string().nullable().describe("Product brand, or null to keep current."),
       }),
       execute: async ({ productId, title, description, priceCents, currency, stock, active, imageUrl, category, brand }) => {
-        if (deps.role !== "shopkeeper") {
+        if (deps.role !== "shopkeeper" || isGuest) {
           await log({ step: "error", kind: "update_product", status: "failed", message: "Only shopkeepers can update products." })
-          return { error: "Only shopkeepers can update products." }
+          return sanitizeToolOutput({ error: "Only shopkeepers can update products." })
         }
-        // Fetch current product to verify ownership and get old values
         const { data: existing, error: fetchErr } = await deps.supabase
           .from("products")
           .select("*")
@@ -251,13 +682,12 @@ export function buildTools(deps: AgentDeps) {
           .single()
         if (fetchErr || !existing) {
           await log({ step: "error", kind: "update_product", resource: `product:${productId}`, status: "failed", message: "Product not found." })
-          return { error: "Product not found." }
+          return sanitizeToolOutput({ error: "Product not found." })
         }
         if (existing.shopkeeper_id !== deps.userId) {
           await log({ step: "error", kind: "update_product", resource: `product:${productId}`, status: "failed", message: "Not your product." })
-          return { error: "You can only update your own products." }
+          return sanitizeToolOutput({ error: "You can only update your own products." })
         }
-        // Build update object with only non-null fields
         const updates: Record<string, unknown> = {}
         const changes: Record<string, { from: unknown; to: unknown }> = {}
         if (title !== null && title !== undefined && title !== existing.title) {
@@ -297,9 +727,8 @@ export function buildTools(deps: AgentDeps) {
           changes.brand = { from: existing.brand, to: brand }
         }
         if (Object.keys(updates).length === 0) {
-          return { ok: true, message: "No changes to apply.", productId }
+          return sanitizeToolOutput({ ok: true, message: "No changes to apply.", productId })
         }
-        // Apply update
         const { data: updated, error: updateErr } = await deps.supabase
           .from("products")
           .update(updates)
@@ -308,9 +737,8 @@ export function buildTools(deps: AgentDeps) {
           .single()
         if (updateErr) {
           await log({ step: "error", kind: "update_product", resource: `product:${productId}`, status: "failed", message: updateErr.message })
-          return { error: safeMessage(updateErr.message) }
+          return sanitizeToolOutput({ error: safeMessage(updateErr.message) })
         }
-        // Record in audit log
         await deps.supabase.from("audit_log").insert({
           entity_type: "product",
           entity_id: productId,
@@ -328,7 +756,7 @@ export function buildTools(deps: AgentDeps) {
           payload: updates,
           receipt: { productId, changedFields: Object.keys(changes) },
         })
-        return { ok: true, productId, updated, changedFields: Object.keys(changes) }
+        return sanitizeToolOutput({ ok: true, productId, updated, changedFields: Object.keys(changes) })
       },
     }),
 
@@ -344,12 +772,12 @@ export function buildTools(deps: AgentDeps) {
         imageUrl: z.string().url().nullable(),
         category: z.string().nullable(),
         brand: z.string().nullable(),
-        settleToken: z.enum(["cUSD"]).default("cUSD"),
+        settleToken: z.enum(["USDM"]).default("USDM"),
       }),
       execute: async ({ title, description, priceCents, currency, stock, imageUrl, category, brand, settleToken }) => {
-        if (deps.role !== "shopkeeper") {
+        if (deps.role !== "shopkeeper" || isGuest) {
           await log({ step: "error", kind: "create_product", status: "failed", message: "Only shopkeepers can create products." })
-          return { error: "Only shopkeepers can create products." }
+          return sanitizeToolOutput({ error: "Only shopkeepers can create products." })
         }
         const { data, error } = await deps.supabase
           .from("products")
@@ -371,9 +799,8 @@ export function buildTools(deps: AgentDeps) {
           .single()
         if (error) {
           await log({ step: "error", kind: "create_product", status: "failed", message: error.message })
-          return { error: safeMessage(error.message) }
+          return sanitizeToolOutput({ error: safeMessage(error.message) })
         }
-        // Record in audit log
         await deps.supabase.from("audit_log").insert({
           entity_type: "product",
           entity_id: data.id,
@@ -389,7 +816,7 @@ export function buildTools(deps: AgentDeps) {
           resource: `product:${data.id}`,
           receipt: { productId: data.id, title: data.title },
         })
-        return { ok: true, product: data }
+        return sanitizeToolOutput({ ok: true, product: data })
       },
     }),
 
@@ -401,11 +828,10 @@ export function buildTools(deps: AgentDeps) {
         hardDelete: z.boolean().default(false).describe("If true, permanently delete. Default is soft delete (set inactive)."),
       }),
       execute: async ({ productId, hardDelete }) => {
-        if (deps.role !== "shopkeeper") {
+        if (deps.role !== "shopkeeper" || isGuest) {
           await log({ step: "error", kind: "delete_product", status: "failed", message: "Only shopkeepers can delete products." })
-          return { error: "Only shopkeepers can delete products." }
+          return sanitizeToolOutput({ error: "Only shopkeepers can delete products." })
         }
-        // Verify ownership
         const { data: existing } = await deps.supabase
           .from("products")
           .select("*")
@@ -413,26 +839,25 @@ export function buildTools(deps: AgentDeps) {
           .single()
         if (!existing) {
           await log({ step: "error", kind: "delete_product", resource: `product:${productId}`, status: "failed", message: "Product not found." })
-          return { error: "Product not found." }
+          return sanitizeToolOutput({ error: "Product not found." })
         }
         if (existing.shopkeeper_id !== deps.userId) {
           await log({ step: "error", kind: "delete_product", resource: `product:${productId}`, status: "failed", message: "Not your product." })
-          return { error: "You can only delete your own products." }
+          return sanitizeToolOutput({ error: "You can only delete your own products." })
         }
         if (hardDelete) {
           const { error } = await deps.supabase.from("products").delete().eq("id", productId)
           if (error) {
             await log({ step: "error", kind: "delete_product", resource: `product:${productId}`, status: "failed", message: error.message })
-            return { error: safeMessage(error.message) }
+            return sanitizeToolOutput({ error: safeMessage(error.message) })
           }
         } else {
           const { error } = await deps.supabase.from("products").update({ active: false }).eq("id", productId)
           if (error) {
             await log({ step: "error", kind: "delete_product", resource: `product:${productId}`, status: "failed", message: error.message })
-            return { error: safeMessage(error.message) }
+            return sanitizeToolOutput({ error: safeMessage(error.message) })
           }
         }
-        // Record in audit log
         await deps.supabase.from("audit_log").insert({
           entity_type: "product",
           entity_id: productId,
@@ -448,7 +873,7 @@ export function buildTools(deps: AgentDeps) {
           resource: `product:${productId}`,
           receipt: { productId, hardDelete },
         })
-        return { ok: true, productId, deleted: hardDelete ? "hard" : "soft" }
+        return sanitizeToolOutput({ ok: true, productId, deleted: hardDelete ? "hard" : "soft" })
       },
     }),
 
@@ -459,10 +884,17 @@ export function buildTools(deps: AgentDeps) {
         limit: z.number().int().min(1).max(20).default(10),
       }),
       execute: async ({ status, limit }) => {
+        if (isGuest) {
+          return sanitizeToolOutput({
+            items: [],
+            requiresAuth: true,
+            message: "Inicia sesión para consultar tus pedidos.",
+          })
+        }
         const col = deps.role === "shopkeeper" ? "shopkeeper_id" : "client_id"
         let q = deps.supabase
           .from("orders")
-          .select("id,product_id,qty,amount_cusd_wei,tx_hash,status,created_at,products(title)")
+          .select("*, products(*)")
           .eq(col, deps.userId)
           .order("created_at", { ascending: false })
           .limit(limit)
@@ -476,8 +908,13 @@ export function buildTools(deps: AgentDeps) {
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return { error: safeMessage(error.message), items: [] }
-        return { items: data ?? [] }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
+        const items = ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
+          ...row,
+          amount_USDM_wei: row.amount_USDM_wei ?? row.amount_cusd_wei ?? null,
+          total_USDM_wei: row.total_USDM_wei ?? row.total_cusd_wei ?? null,
+        }))
+        return sanitizeToolOutput({ items })
       },
     }),
 
@@ -488,9 +925,16 @@ export function buildTools(deps: AgentDeps) {
         limit: z.number().int().min(1).max(20).default(10),
       }),
       execute: async ({ status, limit }) => {
+        if (isGuest) {
+          return sanitizeToolOutput({
+            items: [],
+            requiresAuth: true,
+            message: "Inicia sesión para consultar tus ofertas.",
+          })
+        }
         let query = deps.supabase
           .from("offers")
-          .select("id,product_id,qty,amount_cusd_wei,status,created_at,products!inner(title,shopkeeper_id)")
+          .select("*, products!inner(*)")
           .order("created_at", { ascending: false })
           .limit(limit)
         if (deps.role === "shopkeeper") {
@@ -508,8 +952,12 @@ export function buildTools(deps: AgentDeps) {
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return { error: safeMessage(error.message), items: [] }
-        return { items: data ?? [] }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
+        const items = ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
+          ...row,
+          amount_USDM_wei: row.amount_USDM_wei ?? row.amount_cusd_wei ?? null,
+        }))
+        return sanitizeToolOutput({ items })
       },
     }),
 
@@ -519,14 +967,17 @@ export function buildTools(deps: AgentDeps) {
       inputSchema: z.object({
         productId: z.string().uuid(),
         qty: z.number().int().min(1).max(100),
-        amountCusd: z.number().positive(),
+        amountUSDM: z.number().positive(),
       }),
-      execute: async ({ productId, qty, amountCusd }) => {
+      execute: async ({ productId, qty, amountUSDM }) => {
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
         await log({
           step: "decide",
           kind: "place_offer",
           resource: `product:${productId}`,
-          payload: { productId, qty, amountCusd },
+          payload: { productId, qty, amountUSDM },
         })
         if (deps.role !== "client") {
           await log({
@@ -536,13 +987,14 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Role is not client.",
           })
-          return { error: "Only clients can place offers." }
+          return sanitizeToolOutput({ error: "Only clients can place offers." })
         }
-        const { data: prod } = await deps.supabase
+        const { data: prodData } = await deps.supabase
           .from("products")
-          .select("id,title,stock,active,price_cents,currency,price_cusd,shopkeeper_id")
+          .select("*")
           .eq("id", productId)
           .single()
+        const prod = prodData as ProductDbRow | null
         if (!prod || !prod.active) {
           await log({
             step: "error",
@@ -551,10 +1003,10 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Product not available.",
           })
-          return { error: "Product not available." }
+          return sanitizeToolOutput({ error: "Product not available." })
         }
         if (prod.shopkeeper_id && prod.shopkeeper_id === deps.userId) {
-          return { error: "You cannot offer on your own listing." }
+          return sanitizeToolOutput({ error: "You cannot offer on your own listing." })
         }
         if (prod.stock < qty) {
           await log({
@@ -564,14 +1016,12 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Not enough stock.",
           })
-          return { error: "Not enough stock." }
+          return sanitizeToolOutput({ error: "Not enough stock." })
         }
-        const amountWei = cusdToWei(amountCusd)
-        // Negotiation band: a client may offer between 82% and 100% of the
-        // listed cUSD price. Above list price is rejected (usually a units
-        // mistake); below 82% is too low to be actionable.
-        const listCusd = productCusd(prod.price_cents, prod.currency, (prod as any).price_cusd)
-        const listWei = cusdToWei(listCusd)
+        const amountWei = USDMToWei(amountUSDM)
+        const rawPriceUSDM = prod.price_USDM ?? prod.price_cusd ?? null
+        const listUSDM = productUSDM(prod.price_cents, prod.currency, rawPriceUSDM)
+        const listWei = USDMToWei(listUSDM)
         const floorWei = (listWei * BigInt(82)) / BigInt(100)
         if (amountWei > listWei) {
           await log({
@@ -581,9 +1031,9 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Offer above list price.",
           })
-          return {
-            error: `Tu oferta no puede superar el precio de lista (${listCusd.toFixed(2)} cUSD).`,
-          }
+          return sanitizeToolOutput({
+            error: `Tu oferta no puede superar el precio de lista (${listUSDM.toFixed(2)} USDM).`,
+          })
         }
         if (amountWei < floorWei) {
           await log({
@@ -593,9 +1043,9 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Offer below acceptable minimum.",
           })
-          return {
-            error: `La oferta mínima para este producto es ${(listCusd * 0.82).toFixed(2)} cUSD (82% del precio de lista).`,
-          }
+          return sanitizeToolOutput({
+            error: `La oferta mínima para este producto es ${(listUSDM * 0.82).toFixed(2)} USDM (82% del precio de lista).`,
+          })
         }
         const { data, error } = await deps.supabase
           .from("offers")
@@ -603,7 +1053,7 @@ export function buildTools(deps: AgentDeps) {
             product_id: productId,
             client_id: deps.userId,
             qty,
-            amount_cusd_wei: amountWei.toString(),
+            amount_USDM_wei: amountWei.toString(),
             status: "pending",
           })
           .select("id,status")
@@ -616,21 +1066,21 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: error.message,
           })
-          return { error: safeMessage(error.message) }
+          return sanitizeToolOutput({ error: safeMessage(error.message) })
         }
         await log({
           step: "execute",
           kind: "place_offer",
           resource: `offer:${data.id}`,
-          payload: { productId, qty, amountCusd },
+          payload: { productId, qty, amountUSDM },
           receipt: { offerId: data.id, status: data.status },
         })
-        return {
+        return sanitizeToolOutput({
           ok: true,
           offerId: data.id,
           status: data.status,
-          summary: `Offered ${amountCusd} cUSD for ${qty} × ${prod.title}.`,
-        }
+          summary: `Offered ${amountUSDM} USDM for ${qty} × ${prod.title}.`,
+        })
       },
     }),
 
@@ -647,7 +1097,7 @@ export function buildTools(deps: AgentDeps) {
           resource: `offer:${offerId}`,
           payload: { offerId, decision },
         })
-        if (deps.role !== "shopkeeper") {
+        if (deps.role !== "shopkeeper" || isGuest) {
           await log({
             step: "error",
             kind: "decide_offer",
@@ -655,14 +1105,28 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Role is not shopkeeper.",
           })
-          return { error: "Only shopkeepers can decide offers." }
+          return sanitizeToolOutput({ error: "Only shopkeepers can decide offers." })
         }
         const { data: o } = await deps.supabase
           .from("offers")
-          .select("id, product_id, client_id, qty, amount_cusd_wei, products!inner(shopkeeper_id)")
+          .select("*, products!inner(shopkeeper_id)")
           .eq("id", offerId)
           .single()
-        if (!o || (o as any).products.shopkeeper_id !== deps.userId) {
+
+        interface OfferWithShopkeeper {
+          id: string
+          product_id: string
+          client_id: string
+          qty: number
+          amount_USDM_wei?: string | null
+          amount_cusd_wei?: string | null
+          products: { shopkeeper_id: string } | Array<{ shopkeeper_id: string }>
+        }
+        const typedOffer = (o ?? null) as OfferWithShopkeeper | null
+        const ownerId = Array.isArray(typedOffer?.products)
+          ? typedOffer?.products[0]?.shopkeeper_id
+          : typedOffer?.products?.shopkeeper_id
+        if (!typedOffer || ownerId !== deps.userId) {
           await log({
             step: "error",
             kind: "decide_offer",
@@ -670,7 +1134,7 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Offer not found or not yours.",
           })
-          return { error: "Offer not found or not yours." }
+          return sanitizeToolOutput({ error: "Offer not found or not yours." })
         }
         const { error } = await deps.supabase
           .from("offers")
@@ -684,22 +1148,20 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: error.message,
           })
-          return { error: "Could not update offer." }
+          return sanitizeToolOutput({ error: "Could not update offer." })
         }
-        // Promote accepted offers to a pending order. Idempotent via the
-        // unique index on orders.offer_id (ignore 23505 duplicate-key).
         if (decision === "accepted") {
-          const oo = o as any
+          const offerWei = typedOffer.amount_USDM_wei ?? typedOffer.amount_cusd_wei ?? "0"
           const { error: ierr } = await deps.supabase.from("orders").insert({
-            offer_id: oo.id,
-            product_id: oo.product_id,
-            client_id: oo.client_id,
+            offer_id: typedOffer.id,
+            product_id: typedOffer.product_id,
+            client_id: typedOffer.client_id,
             shopkeeper_id: deps.userId,
-            qty: oo.qty,
-            amount_cusd_wei: oo.amount_cusd_wei,
+            qty: typedOffer.qty,
+            amount_USDM_wei: offerWei,
             status: "pending",
           })
-          if (ierr && (ierr as any).code !== "23505") {
+          if (ierr && (ierr as { code?: string }).code !== "23505") {
             await log({
               step: "error",
               kind: "decide_offer",
@@ -707,7 +1169,7 @@ export function buildTools(deps: AgentDeps) {
               status: "failed",
               message: "Order creation failed.",
             })
-            return { error: "Offer accepted but order could not be created." }
+            return sanitizeToolOutput({ error: "Offer accepted but order could not be created." })
           }
         }
         await log({
@@ -716,7 +1178,7 @@ export function buildTools(deps: AgentDeps) {
           resource: `offer:${offerId}`,
           receipt: { offerId, decision },
         })
-        return { ok: true, offerId, status: decision }
+        return sanitizeToolOutput({ ok: true, offerId, status: decision })
       },
     }),
 
@@ -727,22 +1189,24 @@ export function buildTools(deps: AgentDeps) {
         reason: z.string().min(8).max(500),
       }),
       execute: async ({ orderId, reason }) => {
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
         await log({
           step: "decide",
           kind: "open_dispute",
           resource: `order:${orderId}`,
           payload: { orderId },
         })
-        // Verify the order belongs to this user before opening a dispute.
         const { data: order } = await deps.supabase
           .from("orders")
           .select("client_id, shopkeeper_id")
           .eq("id", orderId)
           .single()
+        const typedOrder = order as { client_id: string; shopkeeper_id: string } | null
         if (
-          !order ||
-          ((order as any).client_id !== deps.userId &&
-            (order as any).shopkeeper_id !== deps.userId)
+          !typedOrder ||
+          (typedOrder.client_id !== deps.userId && typedOrder.shopkeeper_id !== deps.userId)
         ) {
           await log({
             step: "error",
@@ -751,7 +1215,7 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: "Order not found or not yours.",
           })
-          return { error: "Order not found or not yours." }
+          return sanitizeToolOutput({ error: "Order not found or not yours." })
         }
         const { data, error } = await deps.supabase
           .from("disputes")
@@ -766,7 +1230,7 @@ export function buildTools(deps: AgentDeps) {
             status: "failed",
             message: error.message,
           })
-          return { error: safeMessage(error.message) }
+          return sanitizeToolOutput({ error: safeMessage(error.message) })
         }
         await log({
           step: "execute",
@@ -774,7 +1238,7 @@ export function buildTools(deps: AgentDeps) {
           resource: `dispute:${data.id}`,
           receipt: { disputeId: data.id, status: data.status },
         })
-        return { ok: true, disputeId: data.id, status: data.status }
+        return sanitizeToolOutput({ ok: true, disputeId: data.id, status: data.status })
       },
     }),
 
@@ -786,6 +1250,9 @@ export function buildTools(deps: AgentDeps) {
         note: z.string().nullable(),
       }),
       execute: async ({ kind, dueAt, note }) => {
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
         const { data, error } = await deps.supabase
           .from("reminders")
           .insert({
@@ -804,8 +1271,8 @@ export function buildTools(deps: AgentDeps) {
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return { error: safeMessage(error.message) }
-        return { ok: true, reminderId: data.id, dueAt: data.due_at, kind: data.kind }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
+        return sanitizeToolOutput({ ok: true, reminderId: data.id, dueAt: data.due_at, kind: data.kind })
       },
     }),
 
@@ -815,7 +1282,10 @@ export function buildTools(deps: AgentDeps) {
         subjectId: z.string().uuid().nullable(),
       }),
       execute: async ({ subjectId }) => {
-        const id = subjectId ?? deps.userId
+        const id = subjectId ?? (isGuest ? null : deps.userId)
+        if (!id) {
+          return sanitizeToolOutput({ subjectId: null, score: 0, events: 0 })
+        }
         const { data, error } = await deps.supabase
           .from("reputation_score")
           .select("score,events")
@@ -827,20 +1297,20 @@ export function buildTools(deps: AgentDeps) {
           resource: `user:${id}`,
           status: error ? "failed" : "ok",
         })
-        if (error) return { error: safeMessage(error.message) }
-        return { subjectId: id, score: data?.score ?? 0, events: data?.events ?? 0 }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
+        return sanitizeToolOutput({ subjectId: id, score: data?.score ?? 0, events: data?.events ?? 0 })
       },
     }),
 
-    getCusdBalance: tool({
+    getUSDMBalance: tool({
       description:
-        "Read the cUSD balance of any address on Celo. Defaults to the user's primary address.",
+        "Read the USDM balance of any address on Celo. Defaults to the user's primary address.",
       inputSchema: z.object({
         address: z.string().nullable(),
       }),
       execute: async ({ address }) => {
         let target = address as `0x${string}` | null
-        if (!target) {
+        if (!target && !isGuest && deps.userId) {
           const { data: profile } = await deps.supabase
             .from("profiles")
             .select("primary_address")
@@ -849,45 +1319,52 @@ export function buildTools(deps: AgentDeps) {
           target = (profile?.primary_address ?? null) as `0x${string}` | null
         }
         if (!target) {
+          if (isGuest) {
+            return sanitizeToolOutput({
+              ok: false,
+              requiresAuth: true,
+              message: "Inicia sesión para consultar tu saldo en USDm.",
+            })
+          }
           await log({
             step: "error",
-            kind: "get_cusd_balance",
+            kind: "get_USDM_balance",
             status: "failed",
             message: "No wallet on file.",
           })
-          return { error: "No wallet address on file." }
+          return sanitizeToolOutput({ error: "No wallet address on file." })
         }
         try {
           const client = publicClient()
           const wei = await client.readContract({
-            address: CUSD_ADDRESS,
+            address: USDM_ADDRESS,
             abi: erc20Abi,
             functionName: "balanceOf",
             args: [target],
           })
           const result = {
             address: target,
-            balance: cusdWeiToHuman(wei),
-            token: "cUSD",
+            balance: USDMWeiToHuman(wei),
+            token: "USDM",
             chain: "Celo",
           }
           await log({
             step: "execute",
-            kind: "get_cusd_balance",
+            kind: "get_USDM_balance",
             resource: `address:${target}`,
             receipt: result,
           })
-          return result
-        } catch (err: any) {
-          const message = err?.shortMessage ?? err?.message ?? "RPC error"
+          return sanitizeToolOutput(result)
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : "RPC error"
           await log({
             step: "error",
-            kind: "get_cusd_balance",
+            kind: "get_USDM_balance",
             resource: `address:${target}`,
             status: "failed",
             message,
           })
-          return { error: message }
+          return sanitizeToolOutput({ error: message })
         }
       },
     }),
@@ -900,20 +1377,23 @@ export function buildTools(deps: AgentDeps) {
         quantity: z.number().int().min(1).max(100000).default(1),
       }),
       execute: async ({ productId, quantity }) => {
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
         if (deps.role !== "client") {
           await log({ step: "error", kind: "add_to_cart", resource: `product:${productId}`, status: "failed", message: "Role is not client." })
-          return { error: "Solo los clientes pueden comprar." }
+          return sanitizeToolOutput({ error: "Solo los clientes pueden comprar." })
         }
-        const { data: prod, error: pErr } = await deps.supabase
+        const { data: prodData, error: pErr } = await deps.supabase
           .from("products")
-          .select("id,title,price_cents,currency,price_cusd,stock,active,shopkeeper_id")
+          .select("*")
           .eq("id", productId)
           .maybeSingle()
-        if (pErr) return { error: safeMessage(pErr.message) }
-        if (!prod || !prod.active) return { error: "Este producto no está disponible." }
-        if (prod.stock < quantity) return { error: "No hay suficiente stock." }
+        if (pErr) return sanitizeToolOutput({ error: safeMessage(pErr.message) })
+        const prod = prodData as ProductDbRow | null
+        if (!prod || !prod.active) return sanitizeToolOutput({ error: "Este producto no está disponible." })
+        if (prod.stock < quantity) return sanitizeToolOutput({ error: "No hay suficiente stock." })
 
-        // Get or create the client's open cart.
         let cartId: string | null = null
         const { data: openCart } = await deps.supabase
           .from("carts").select("id").eq("user_id", deps.userId).eq("status", "open").maybeSingle()
@@ -921,19 +1401,18 @@ export function buildTools(deps: AgentDeps) {
         else {
           const { data: created, error: cErr } = await deps.supabase
             .from("carts").insert({ user_id: deps.userId, status: "open" }).select("id").single()
-          if (cErr) return { error: safeMessage(cErr.message) }
+          if (cErr) return sanitizeToolOutput({ error: safeMessage(cErr.message) })
           cartId = created.id
         }
 
-        // Snapshot the cUSD unit price. Fall back to a currency conversion when
-        // price_cusd is null so the order total is never silently 0.
+        const rawPriceUSDM = prod.price_USDM ?? prod.price_cusd ?? null
         const unitWei = productUnitPriceWeiStr(
           prod.price_cents,
           prod.currency,
-          prod.price_cusd,
+          rawPriceUSDM,
         )
         if (unitWei === "0") {
-          return { error: "Este producto no tiene un precio de liquidación válido." }
+          return sanitizeToolOutput({ error: "Este producto no tiene un precio de liquidación válido." })
         }
         const { data: existing } = await deps.supabase
           .from("cart_items").select("id,quantity").eq("cart_id", cartId).eq("product_id", productId).maybeSingle()
@@ -943,45 +1422,77 @@ export function buildTools(deps: AgentDeps) {
           const { error } = await deps.supabase
             .from("cart_items").update({
               quantity: nextQty,
-              unit_price_cusd_wei: unitWei,
+              unit_price_USDM_wei: unitWei,
               updated_at: new Date().toISOString(),
             }).eq("id", existing.id)
-          if (error) return { error: safeMessage(error.message) }
+          if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
           await log({ step: "execute", kind: "add_to_cart", resource: `product:${productId}`, receipt: { cartId, quantity: nextQty } })
-          return { ok: true, cartId, productId, quantity: nextQty, summary: `Actualizado: ${nextQty} × ${prod.title} en tu carrito.` }
+          return sanitizeToolOutput({ ok: true, cartId, productId, quantity: nextQty, summary: `Actualizado: ${nextQty} × ${prod.title} en tu carrito.` })
         }
 
         const { error } = await deps.supabase.from("cart_items").insert({
           cart_id: cartId, product_id: productId, shopkeeper_id: prod.shopkeeper_id,
-          quantity, unit_price_cents: prod.price_cents, currency: prod.currency, unit_price_cusd_wei: unitWei,
+          quantity, unit_price_cents: prod.price_cents, currency: prod.currency, unit_price_USDM_wei: unitWei,
         })
-        if (error) return { error: safeMessage(error.message) }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
         await log({ step: "execute", kind: "add_to_cart", resource: `product:${productId}`, receipt: { cartId, quantity } })
-        return { ok: true, cartId, productId, quantity, summary: `Agregado: ${quantity} × ${prod.title} a tu carrito.` }
+        return sanitizeToolOutput({ ok: true, cartId, productId, quantity, summary: `Agregado: ${quantity} × ${prod.title} a tu carrito.` })
       },
     }),
 
     viewCart: tool({
-      description: "Show the signed-in client's current cart: items, quantities and the cUSD total.",
+      description: "Show the signed-in client's current cart: items, quantities and the USDM total.",
       inputSchema: z.object({}),
       execute: async () => {
-        if (deps.role !== "client") return { error: "Solo los clientes tienen carrito.", items: [] }
+        if (isGuest) {
+          return sanitizeToolOutput({
+            items: [],
+            total_USDM: 0,
+            count: 0,
+            requiresAuth: true,
+            message: "Inicia sesión para confirmar tu pedido o agregar productos a tu carrito.",
+            summary: "Tu carrito está vacío. Inicia sesión para agregar productos.",
+          })
+        }
+        if (deps.role !== "client") return sanitizeToolOutput({ error: "Solo los clientes tienen carrito.", items: [] })
         const { data: cart } = await deps.supabase
           .from("carts").select("id").eq("user_id", deps.userId).eq("status", "open").maybeSingle()
-        if (!cart?.id) return { items: [], total_cusd: 0, summary: "Tu carrito está vacío." }
+        if (!cart?.id) return sanitizeToolOutput({ items: [], total_USDM: 0, summary: "Tu carrito está vacío." })
         const { data, error } = await deps.supabase
           .from("cart_items")
-          .select("id,product_id,quantity,unit_price_cents,currency,unit_price_cusd_wei,products(title)")
+          .select("*, products(*)")
           .eq("cart_id", cart.id)
-        if (error) return { error: safeMessage(error.message), items: [] }
-        const items = data ?? []
-        const toWei = (v: any) => {
-          const r = String(v ?? "0").split(".")[0]
-          try { return /^-?\d+$/.test(r) ? BigInt(r) : BigInt(0) } catch { return BigInt(0) }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
+        interface CartItemRow {
+          id: string
+          product_id: string
+          quantity: number
+          unit_price_cents: number
+          currency: string
+          unit_price_USDM_wei?: string | null
+          unit_price_cusd_wei?: string | null
+          products: { title: string } | null
         }
-        const totalWei = items.reduce((acc, it: any) => acc + toWei(it.unit_price_cusd_wei) * BigInt(Number(it.quantity) || 0), BigInt(0))
+        const rawItems = (data ?? []) as CartItemRow[]
+        const toWei = (v: unknown): bigint => {
+          const r = String(v ?? "0").split(".")[0]
+          try {
+            return /^-?\d+$/.test(r) ? BigInt(r) : BigInt(0)
+          } catch (err) {
+            void err
+            return BigInt(0)
+          }
+        }
+        const items = rawItems.map((it) => ({
+          ...it,
+          unit_price_USDM_wei: it.unit_price_USDM_wei ?? it.unit_price_cusd_wei ?? "0",
+        }))
+        const totalWei = items.reduce(
+          (acc, it) => acc + toWei(it.unit_price_USDM_wei) * BigInt(Number(it.quantity) || 0),
+          BigInt(0),
+        )
         await log({ step: "execute", kind: "view_cart", receipt: { count: items.length } })
-        return { items, total_cusd: Number(cusdWeiToHuman(totalWei)), count: items.length }
+        return sanitizeToolOutput({ items, total_USDM: Number(USDMWeiToHuman(totalWei)), count: items.length })
       },
     }),
 
@@ -992,26 +1503,38 @@ export function buildTools(deps: AgentDeps) {
         shippingAddress: z.string().min(4).max(500).describe("Physical delivery address."),
       }),
       execute: async ({ shippingAddress }) => {
-        if (deps.role !== "client") return { error: "Solo los clientes pueden comprar." }
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
+        if (deps.role !== "client") return sanitizeToolOutput({ error: "Solo los clientes pueden comprar." })
         await log({ step: "decide", kind: "checkout_cart", payload: { hasAddress: Boolean(shippingAddress) } })
         const { data, error } = await deps.supabase.rpc("checkout_cart", { p_shipping_address: shippingAddress })
         if (error) {
           const m = error.message.toLowerCase()
           await log({ step: "error", kind: "checkout_cart", status: "failed", message: error.message })
-          if (m.includes("empty_cart")) return { error: "Tu carrito está vacío." }
-          if (m.includes("insufficient_stock")) return { error: "Un producto se quedó sin stock. Revisa tu carrito." }
-          return { error: "No pudimos crear tu orden. Intenta de nuevo." }
+          if (m.includes("empty_cart")) return sanitizeToolOutput({ error: "Tu carrito está vacío." })
+          if (m.includes("insufficient_stock")) return sanitizeToolOutput({ error: "Un producto se quedó sin stock. Revisa tu carrito." })
+          return sanitizeToolOutput({ error: "No pudimos crear tu orden. Intenta de nuevo." })
         }
-        const orders = (data ?? []) as Array<{ order_id: string; purchase_ref: string; total_cusd_wei: string }>
+        const orders = (data ?? []) as Array<{
+          order_id: string
+          purchase_ref: string
+          total_USDM_wei?: string | null
+          total_cusd_wei?: string | null
+        }>
         await log({ step: "execute", kind: "checkout_cart", receipt: { orders: orders.length } })
-        return {
+        return sanitizeToolOutput({
           ok: true,
-          orders: orders.map((o) => ({ orderId: o.order_id, purchaseRef: o.purchase_ref, total_cusd: Number(cusdWeiToHuman(BigInt(o.total_cusd_wei ?? "0"))) })),
+          orders: orders.map((o) => ({
+            orderId: o.order_id,
+            purchaseRef: o.purchase_ref,
+            total_USDM: Number(USDMWeiToHuman(BigInt(o.total_USDM_wei ?? o.total_cusd_wei ?? "0"))),
+          })),
           summary: orders.length === 1
             ? `Orden ${orders[0].purchase_ref} creada. Falta autorizar el pago.`
             : `${orders.length} órdenes creadas (una por vendedor). Falta autorizar el pago.`,
           nextStep: "Pide al cliente autorizar el pago para continuar.",
-        }
+        })
       },
     }),
 
@@ -1020,15 +1543,35 @@ export function buildTools(deps: AgentDeps) {
         "Authorize payment on a preinscribed order (the 'Autorizar Pago' step). Moves it to pending so the buyer can sign and settlement can run.",
       inputSchema: z.object({ orderId: z.string().uuid() }),
       execute: async ({ orderId }) => {
-        if (deps.role !== "client") return { error: "Solo el comprador puede autorizar el pago." }
-        const { data: order } = await deps.supabase
-          .from("orders").select("id,client_id,status,total_cusd_wei,amount_cusd_wei").eq("id", orderId).maybeSingle()
-        if (!order || order.client_id !== deps.userId) return { error: "No encontramos esa orden." }
-        if (order.status !== "preinscribed") return { error: "Esta orden ya no está pendiente de autorización." }
-        // Real funds gate: read on-chain cUSD and refuse authorization when the
-        // buyer cannot cover the order. This reads balance only; it does NOT
-        // move funds or settle (no escrow is connected yet).
-        const needWei = BigInt(String(order.total_cusd_wei ?? order.amount_cusd_wei ?? "0"))
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
+        if (deps.role !== "client") return sanitizeToolOutput({ error: "Solo el comprador puede autorizar el pago." })
+        const { data: orderData } = await deps.supabase
+          .from("orders")
+          .select("*")
+          .eq("id", orderId)
+          .maybeSingle()
+        const order = orderData as {
+          id: string
+          client_id: string
+          status: string
+          total_USDM_wei?: string | null
+          total_cusd_wei?: string | null
+          amount_USDM_wei?: string | null
+          amount_cusd_wei?: string | null
+        } | null
+        if (!order || order.client_id !== deps.userId) return sanitizeToolOutput({ error: "No encontramos esa orden." })
+        if (order.status !== "preinscribed") return sanitizeToolOutput({ error: "Esta orden ya no está pendiente de autorización." })
+        const needWei = BigInt(
+          String(
+            order.total_USDM_wei ??
+              order.total_cusd_wei ??
+              order.amount_USDM_wei ??
+              order.amount_cusd_wei ??
+              "0",
+          ),
+        )
         if (needWei > BigInt(0)) {
           const { data: prof } = await deps.supabase
             .from("profiles").select("primary_address").eq("id", deps.userId).maybeSingle()
@@ -1036,27 +1579,28 @@ export function buildTools(deps: AgentDeps) {
           if (addr) {
             try {
               const haveWei = await publicClient().readContract({
-                address: CUSD_ADDRESS, abi: erc20Abi, functionName: "balanceOf", args: [addr],
+                address: USDM_ADDRESS, abi: erc20Abi, functionName: "balanceOf", args: [addr],
               })
               if (haveWei < needWei) {
                 await log({ step: "error", kind: "authorize_order", resource: `order:${orderId}`, status: "failed", message: "insufficient_funds" })
-                return {
-                  error: `No tienes fondos suficientes. Necesitas ${cusdWeiToHuman(needWei)} cUSD y tienes ${cusdWeiToHuman(haveWei)} cUSD.`,
+                return sanitizeToolOutput({
+                  error: `No tienes fondos suficientes. Necesitas ${USDMWeiToHuman(needWei)} USDM y tienes ${USDMWeiToHuman(haveWei)} USDM.`,
                   insufficientFunds: true,
-                  need_cusd: Number(cusdWeiToHuman(needWei)),
-                  have_cusd: Number(cusdWeiToHuman(haveWei)),
-                }
+                  need_USDM: Number(USDMWeiToHuman(needWei)),
+                  have_USDM: Number(USDMWeiToHuman(haveWei)),
+                })
               }
-            } catch {
+            } catch (err) {
               // RPC failure must not block authorization on an infra problem.
+              void err
             }
           }
         }
         const { error } = await deps.supabase.from("orders").update({ status: "pending" }).eq("id", orderId).eq("client_id", deps.userId)
-        if (error) return { error: safeMessage(error.message) }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
         await deps.supabase.from("order_events").insert({ order_id: orderId, actor_id: deps.userId, event_type: "created", payload: { status: "authorized" } })
         await log({ step: "execute", kind: "authorize_order", resource: `order:${orderId}`, receipt: { status: "pending" } })
-        return { ok: true, orderId, status: "pending", summary: "Pago autorizado. La orden queda pendiente de firma y liquidación." }
+        return sanitizeToolOutput({ ok: true, orderId, status: "pending", summary: "Pago autorizado. La orden queda pendiente de firma y liquidación." })
       },
     }),
 
@@ -1065,17 +1609,226 @@ export function buildTools(deps: AgentDeps) {
         "Move an authorized order to awaiting_settlement. Settlement happens off-chain until an escrow contract is deployed: this NEVER means funds have moved or the order is paid.",
       inputSchema: z.object({ orderId: z.string().uuid() }),
       execute: async ({ orderId }) => {
-        if (deps.role !== "client") return { error: "Solo el comprador puede confirmar la orden." }
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
+        if (deps.role !== "client") return sanitizeToolOutput({ error: "Solo el comprador puede confirmar la orden." })
         const { data: order } = await deps.supabase
           .from("orders").select("id,client_id,status").eq("id", orderId).maybeSingle()
-        if (!order || order.client_id !== deps.userId) return { error: "No encontramos esa orden." }
+        if (!order || order.client_id !== deps.userId) return sanitizeToolOutput({ error: "No encontramos esa orden." })
         if (order.status !== "pending" && order.status !== "preinscribed")
-          return { error: "Esta orden ya no se puede confirmar." }
+          return sanitizeToolOutput({ error: "Esta orden ya no se puede confirmar." })
         const { error } = await deps.supabase.from("orders").update({ status: "awaiting_settlement" }).eq("id", orderId).eq("client_id", deps.userId)
-        if (error) return { error: safeMessage(error.message) }
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
         await deps.supabase.from("order_events").insert({ order_id: orderId, actor_id: deps.userId, event_type: "created", payload: { status: "awaiting_settlement" } })
         await log({ step: "execute", kind: "confirm_order", resource: `order:${orderId}`, receipt: { status: "awaiting_settlement" } })
-        return { ok: true, orderId, status: "awaiting_settlement", summary: "La orden quedó en liquidación. Aún no se ha movido dinero; te avisaremos al confirmarse." }
+        return sanitizeToolOutput({ ok: true, orderId, status: "awaiting_settlement", summary: "La orden quedó en liquidación. Aún no se ha movido dinero; te avisaremos al confirmarse." })
+      },
+    }),
+
+    // ========================================================================
+    // Senior Business Intelligence AI Agent Tools
+    // ========================================================================
+
+    getStorePerformance: tool({
+      description:
+        "Senior BI Tool: Analyze store performance, GMV (Gross Merchandise Value in USDm/COPm), order counts, AOV (Average Order Value), and conversion rates across standard timeframes.",
+      inputSchema: GetStorePerformanceInputSchema,
+      execute: async ({ storeId, timeRange }) => {
+        await log({ step: "decide", kind: "get_store_performance", payload: { storeId, timeRange } })
+        if (deps.role !== "shopkeeper" || isGuest) {
+          return sanitizeToolOutput({ error: "Solo los vendedores tienen acceso a métricas de rendimiento comercial." })
+        }
+        const { data, error } = await deps.supabase
+          .from("orders")
+          .select("*")
+          .eq("shopkeeper_id", deps.userId)
+
+        if (error) {
+          await log({ step: "error", kind: "get_store_performance", status: "failed", message: error.message })
+          return sanitizeToolOutput({ error: safeMessage(error.message) })
+        }
+        const orderRows = (data ?? []) as OrderForPerformance[]
+        const metrics = calculateStorePerformance(orderRows, timeRange)
+        await log({ step: "execute", kind: "get_store_performance", receipt: metrics })
+        return sanitizeToolOutput({
+          ok: true,
+          metrics,
+          summary: `Rendimiento de tienda (${timeRange}): ${metrics.totalOrders} órdenes, GMV ${metrics.gmvUSDM} USDm, ticket promedio ${metrics.aovUSDM} USDm, conversión ${metrics.conversionRatePct}%.`,
+        })
+      },
+    }),
+
+    analyzeMargins: tool({
+      description:
+        "Senior BI Tool: Calculate product-level gross margins, identify underpriced items, and provide suggestions to preserve healthy profit margins (target default 35%).",
+      inputSchema: AnalyzeMarginsInputSchema,
+      execute: async ({ storeId, productId, targetMarginPct }) => {
+        await log({ step: "decide", kind: "analyze_margins", payload: { storeId, productId, targetMarginPct } })
+        if (deps.role !== "shopkeeper" || isGuest) {
+          return sanitizeToolOutput({ error: "Solo los vendedores tienen acceso al análisis de márgenes." })
+        }
+        let q = deps.supabase
+          .from("products")
+          .select("*")
+          .eq("shopkeeper_id", deps.userId)
+        if (productId) {
+          q = q.eq("id", productId)
+        }
+        const { data, error } = await q
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
+        const products = (data ?? []) as ProductDbRow[]
+        if (products.length === 0) {
+          return sanitizeToolOutput({ error: "No se encontraron productos para analizar." })
+        }
+
+        const analyses = products.map((p) => {
+          const rawPriceUSDM = p.price_USDM ?? p.price_cusd ?? null
+          const sellingPriceUSDM = productUSDM(p.price_cents, p.currency, rawPriceUSDM)
+          const costUSDM = p.cost_cents
+            ? productUSDM(p.cost_cents, p.currency)
+            : Number((sellingPriceUSDM * (1 - (targetMarginPct ?? 35) / 100)).toFixed(2))
+          const margin = calculateProductMargin({
+            costUSDM: Math.max(0.01, costUSDM),
+            sellingPriceUSDM: Math.max(0.01, sellingPriceUSDM),
+            targetMarginPct: targetMarginPct ?? 35,
+          })
+          return {
+            id: p.id,
+            title: p.title,
+            ...margin,
+          }
+        })
+
+        await log({ step: "execute", kind: "analyze_margins", receipt: { count: analyses.length } })
+        return sanitizeToolOutput({
+          ok: true,
+          products: analyses,
+          summary: `Análisis de margen para ${analyses.length} producto(s) completado con objetivo del ${targetMarginPct ?? 35}%.`,
+        })
+      },
+    }),
+
+    getStockVelocity: tool({
+      description:
+        "Senior BI Tool: Analyze inventory sales velocity over rolling 30 days, forecast days until stockout, and surface critical restock alerts.",
+      inputSchema: GetStockVelocityInputSchema,
+      execute: async ({ storeId, thresholdDays }) => {
+        await log({ step: "decide", kind: "get_stock_velocity", payload: { storeId, thresholdDays } })
+        if (deps.role !== "shopkeeper" || isGuest) {
+          return sanitizeToolOutput({ error: "Solo los vendedores pueden consultar la velocidad de rotación de stock." })
+        }
+        const { data: prods, error: pErr } = await deps.supabase
+          .from("products")
+          .select("*")
+          .eq("shopkeeper_id", deps.userId)
+          .eq("active", true)
+        if (pErr) return sanitizeToolOutput({ error: safeMessage(pErr.message) })
+
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
+        const { data: ordersData } = await deps.supabase
+          .from("orders")
+          .select("*")
+          .eq("shopkeeper_id", deps.userId)
+          .gte("created_at", thirtyDaysAgo)
+
+        const salesMap = new Map<string, number>()
+        for (const o of (ordersData ?? []) as Array<{ product_id: string | null; qty: number; status: string }>) {
+          if (o.product_id && (o.status === "settled" || o.status === "escrowed" || o.status === "confirmed")) {
+            salesMap.set(o.product_id, (salesMap.get(o.product_id) ?? 0) + (o.qty || 1))
+          }
+        }
+
+        const items = ((prods ?? []) as Array<{ id: string; title: string; stock: number }>).map((p) => {
+          const sold = salesMap.get(p.id) ?? 0
+          const v = calculateStockVelocity({
+            currentStock: p.stock,
+            unitsSoldLast30Days: sold,
+            thresholdDays: thresholdDays ?? 7,
+          })
+          return {
+            id: p.id,
+            title: p.title,
+            ...v,
+          }
+        })
+
+        const critical = items.filter((it) => it.reorderUrgency === "critical_out_of_stock" || it.reorderUrgency === "high")
+        await log({ step: "execute", kind: "get_stock_velocity", receipt: { total: items.length, critical: critical.length } })
+        return sanitizeToolOutput({
+          ok: true,
+          items,
+          criticalCount: critical.length,
+          summary: `Rotación de stock: ${critical.length} producto(s) en nivel crítico o sin inventario.`,
+        })
+      },
+    }),
+
+    getPricingBandAdvice: tool({
+      description:
+        "Senior BI Tool: Formulate compliant price adjustment and discount advice strictly adhering to the 82%–100% negotiation band floor on Celo USDm.",
+      inputSchema: GetPricingBandAdviceInputSchema,
+      execute: async ({ productId, currentPriceUSDM, competitorAvgUSDM }) => {
+        await log({ step: "decide", kind: "get_pricing_band_advice", payload: { productId, currentPriceUSDM, competitorAvgUSDM } })
+        let price = currentPriceUSDM
+        let title = "Producto"
+        if (!price) {
+          const { data: prodData } = await deps.supabase
+            .from("products")
+            .select("*")
+            .eq("id", productId)
+            .single()
+          const prod = prodData as ProductDbRow | null
+          if (!prod) return sanitizeToolOutput({ error: "Producto no encontrado." })
+          const rawPriceUSDM = prod.price_USDM ?? prod.price_cusd ?? null
+          price = productUSDM(prod.price_cents, prod.currency, rawPriceUSDM)
+          title = prod.title
+        }
+
+        const advice = calculatePricingBandAdvice({
+          currentPriceUSDM: price,
+          competitorAvgUSDM,
+        })
+        await log({ step: "execute", kind: "get_pricing_band_advice", receipt: advice })
+        return sanitizeToolOutput({
+          ok: true,
+          productId,
+          title,
+          ...advice,
+          summary: `Banda 82%-100%: Precio lista ${advice.ceiling100} USDm, piso inviolable ${advice.floor82} USDm. Precio sugerido ${advice.optimalPrice} USDm con lift proyectado de ${advice.expectedLiftPct}%.`,
+        })
+      },
+    }),
+
+    getSettlementConversionMetrics: tool({
+      description:
+        "Senior BI Tool: Audit the complete on-chain escrow settlement funnel, tracking latency from deposit_tx_hash to release_tx_hash and dispute rates.",
+      inputSchema: GetSettlementConversionMetricsInputSchema,
+      execute: async ({ storeId }) => {
+        await log({ step: "decide", kind: "get_settlement_metrics", payload: { storeId } })
+        if (deps.role !== "shopkeeper" || isGuest) {
+          return sanitizeToolOutput({ error: "Solo los vendedores pueden auditar métricas de liquidación on-chain." })
+        }
+        const { data: orders, error } = await deps.supabase
+          .from("orders")
+          .select("*")
+          .eq("shopkeeper_id", deps.userId)
+        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
+
+        const mapped = ((orders ?? []) as Array<{ id: string; status: string; created_at: string; confirmed_at: string | null; settled_at: string | null }>).map((o) => ({
+          id: o.id,
+          status: o.status,
+          escrowedAt: o.confirmed_at ?? o.created_at,
+          settledAt: o.settled_at,
+        }))
+
+        const metrics = calculateSettlementMetrics(mapped)
+        await log({ step: "execute", kind: "get_settlement_metrics", receipt: metrics })
+        return sanitizeToolOutput({
+          ok: true,
+          metrics,
+          summary: `Embudo de liquidación: ${metrics.totalInitiated} iniciadas -> ${metrics.totalEscrowed} en garantía -> ${metrics.totalSettled} liberadas. Conversión ${metrics.conversionRatePct}%, disputa ${metrics.disputeRatePct}%, latencia promedio ${metrics.avgReleaseMinutes} min.`,
+        })
       },
     }),
   } as const

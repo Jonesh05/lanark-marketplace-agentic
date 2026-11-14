@@ -1,30 +1,56 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import Link from "next/link"
 import { Boxes, Coins, Loader2, ScrollText, ShieldCheck } from "lucide-react"
 import { formatPrice, shortAddress } from "@/lib/format"
-import { cusdWeiToHuman, explorerTxUrl, SETTLEMENT_SYMBOL } from "@/lib/celo"
+import {
+  USDMWeiToHuman,
+  explorerTxUrl,
+  explorerAddressUrl,
+  SETTLEMENT_SYMBOL,
+} from "@/lib/celo"
+
+type SnapshotProduct = { id?: string; title: string }
+
+type SnapshotOrderItem = {
+  title_snapshot?: string | null
+  quantity?: number | null
+}
+
+type SnapshotOrder = {
+  id: string
+  purchase_ref?: string | null
+  qty?: number | null
+  amount_USDM_wei?: string | null
+  total_USDM_wei?: string | null
+  amount_cusd_wei?: string | null
+  total_cusd_wei?: string | null
+  status: string
+  fulfillment_status?: string | null
+  tx_hash: string | null
+  deposit_tx_hash?: string | null
+  release_tx_hash?: string | null
+  escrow_address?: string | null
+  products?: SnapshotProduct | SnapshotProduct[] | null
+  order_items?: SnapshotOrderItem[] | null
+  created_at: string
+}
 
 type Snapshot = {
   role: "client" | "shopkeeper"
+  isGuest?: boolean
   primaryAddress: string | null
   offers: Array<{
     id: string
     qty: number
-    amount_cusd_wei: string
+    amount_USDM_wei?: string | null
+    amount_cusd_wei?: string | null
     status: string
     created_at: string
-    products: { id?: string; title: string } | { id?: string; title: string }[]
+    products: SnapshotProduct | SnapshotProduct[]
   }>
-  orders: Array<{
-    id: string
-    qty: number
-    amount_cusd_wei: string
-    status: string
-    tx_hash: string | null
-    products: { title: string } | { title: string }[]
-    created_at: string
-  }>
+  orders: SnapshotOrder[]
   products: Array<{
     id: string
     title: string
@@ -38,28 +64,59 @@ type Snapshot = {
   reputation: { score: number; events: number }
 }
 
-function pickTitle(rel: any): string {
-  if (Array.isArray(rel)) return rel[0]?.title ?? "—"
-  return rel?.title ?? "—"
+function pickTitle(rel: SnapshotProduct | SnapshotProduct[] | null | undefined): string {
+  if (Array.isArray(rel)) return rel[0]?.title ?? ""
+  return rel?.title ?? ""
 }
 
-// User-facing order state. Internal status strings are not for buyers/sellers.
-function orderStatusLabel(status: string): string {
+function formatOrderRef(o: SnapshotOrder): string {
+  if (o.purchase_ref && o.purchase_ref.trim().length > 0) {
+    return o.purchase_ref.trim()
+  }
+  return `#${o.id.slice(0, 6).toUpperCase()}`
+}
+
+function resolveOrderTitle(o: SnapshotOrder): string {
+  const fromProduct = pickTitle(o.products).trim()
+  if (fromProduct) return fromProduct
+  const firstItem = o.order_items?.[0]?.title_snapshot?.trim()
+  if (firstItem) {
+    const extraCount = (o.order_items?.length ?? 1) - 1
+    return extraCount > 0 ? `${firstItem} (+${extraCount})` : firstItem
+  }
+  return `Pedido ${formatOrderRef(o)}`
+}
+
+// User-facing truthful order state badge.
+function orderStatusLabel(status: string, fulfillmentStatus?: string | null): string {
+  if (fulfillmentStatus === "dispatched" || status === "dispatched") {
+    return "DESPACHADO"
+  }
+  if (fulfillmentStatus === "delivered" || status === "delivered") {
+    return "ENTREGADO"
+  }
   switch (status) {
     case "preinscribed":
-      return "Por autorizar"
+      return "POR AUTORIZAR"
     case "pending":
-      return "Autorizada"
     case "awaiting_settlement":
-      return "En liquidación"
+      return "POR PAGAR"
+    case "escrowed":
     case "confirmed":
-      return "Confirmada"
+      return "PAGADO · ON-CHAIN"
+    case "settled":
+      return "LIQUIDADO"
+    case "packed":
+    case "preparing":
+      return "EN PREPARACIÓN"
     case "submitted":
-      return "Enviada"
+      return "ENVIADA"
     case "failed":
-      return "Fallida"
+      return "FALLIDA"
+    case "disputed":
+      return "EN DISPUTA"
     default:
-      return status
+      return status.toUpperCase()
   }
 }
 
@@ -80,8 +137,8 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
         }
         const json = (await res.json()) as Snapshot
         if (!cancelled) setSnap(json)
-      } catch (e: any) {
-        if (!cancelled) setError(e?.message ?? "network error")
+      } catch (e: unknown) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "network error")
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -126,10 +183,18 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
         </div>
         <div className="text-right">
           <div className="font-mono text-[10px] uppercase tracking-widest text-foreground">
-            {snap.role}
+            {snap.isGuest ? "guest · client" : snap.role}
           </div>
           <div className="font-mono text-[10px] text-muted-foreground">
-            {snap.primaryAddress ? shortAddress(snap.primaryAddress) : "no wallet"}
+            {snap.isGuest ? (
+              <Link href="/auth/login?next=/app" className="text-accent hover:underline">
+                Iniciar sesión ↗
+              </Link>
+            ) : snap.primaryAddress ? (
+              shortAddress(snap.primaryAddress)
+            ) : (
+              "no wallet"
+            )}
           </div>
         </div>
       </div>
@@ -153,47 +218,76 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
         {snap.offers.length === 0 && (
           <div className="px-3 py-3 text-xs text-muted-foreground">No offers.</div>
         )}
-        {snap.offers.map((o) => (
-          <Row
-            key={o.id}
-            primary={pickTitle((o as any).products)}
-            secondary={`${o.qty} × · ${cusdWeiToHuman(o.amount_cusd_wei)} ${SETTLEMENT_SYMBOL}`}
-            badge={o.status}
-          />
-        ))}
+        {snap.offers.map((o) => {
+          const offerWei = o.amount_USDM_wei ?? o.amount_cusd_wei ?? "0"
+          const title = pickTitle(o.products) || `Oferta #${o.id.slice(0, 6).toUpperCase()}`
+          return (
+            <Row
+              key={o.id}
+              primary={title}
+              secondary={`${o.qty} × · ${USDMWeiToHuman(offerWei)} ${SETTLEMENT_SYMBOL}`}
+              badge={o.status}
+            />
+          )
+        })}
       </Section>
 
       <Section icon={Coins} label="Orders">
         {snap.orders.length === 0 && (
           <div className="px-3 py-3 text-xs text-muted-foreground">No orders yet.</div>
         )}
-        {snap.orders.map((o) => (
-          <Row
-            key={o.id}
-            primary={pickTitle((o as any).products)}
-            secondary={
-              <>
-                {cusdWeiToHuman(o.amount_cusd_wei)} {SETTLEMENT_SYMBOL}
-                {o.tx_hash ? (
-                  <>
-                    {" · "}
-                    <a
-                      href={explorerTxUrl(o.tx_hash)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-accent hover:underline"
-                    >
-                      tx {o.tx_hash.slice(0, 8)} ↗
-                    </a>
-                  </>
-                ) : (
-                  " · sin tx"
-                )}
-              </>
-            }
-            badge={orderStatusLabel(o.status)}
-          />
-        ))}
+        {snap.orders.map((o) => {
+          const activeTx = o.deposit_tx_hash ?? o.tx_hash ?? o.release_tx_hash
+          const orderWei =
+            o.total_USDM_wei ??
+            o.amount_USDM_wei ??
+            o.total_cusd_wei ??
+            o.amount_cusd_wei ??
+            "0"
+          const title = resolveOrderTitle(o)
+          const refLabel = formatOrderRef(o)
+
+          return (
+            <Row
+              key={o.id}
+              primary={`${title} · ${refLabel}`}
+              secondary={
+                <>
+                  {USDMWeiToHuman(orderWei)} {SETTLEMENT_SYMBOL}
+                  {activeTx ? (
+                    <>
+                      {" · "}
+                      <a
+                        href={explorerTxUrl(activeTx)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-accent hover:underline"
+                      >
+                        tx {activeTx.slice(0, 8)} ↗
+                      </a>
+                    </>
+                  ) : (
+                    " · pendiente de firma"
+                  )}
+                  {o.escrow_address && (
+                    <>
+                      {" · "}
+                      <a
+                        href={explorerAddressUrl(o.escrow_address)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-accent hover:underline"
+                      >
+                        escrow {shortAddress(o.escrow_address)} ↗
+                      </a>
+                    </>
+                  )}
+                </>
+              }
+              badge={orderStatusLabel(o.status, o.fulfillment_status)}
+            />
+          )
+        })}
       </Section>
 
       <Section icon={Boxes} label={isShop ? "Inventory" : "Top listings"}>

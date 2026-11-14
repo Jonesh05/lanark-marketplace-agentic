@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS purchase_execution_flash (
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   product_id uuid NOT NULL,
   qty integer NOT NULL DEFAULT 1,
-  unit_price_cusd_micro bigint NOT NULL,
+  unit_price_USDM_micro bigint NOT NULL,
   address_hash text NOT NULL,
   intent_text text,
   status text NOT NULL DEFAULT 'pending',

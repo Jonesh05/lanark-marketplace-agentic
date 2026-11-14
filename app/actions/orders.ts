@@ -1,21 +1,98 @@
 "use server"
 
+import crypto from "node:crypto"
+import { z } from "zod"
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
+import type { Address, Hex } from "viem"
 import { createClient } from "@/lib/supabase/server"
+import { createAdminClient } from "@/lib/supabase/admin"
 import { settlement } from "@/lib/settlement"
-import { cusdWeiToHuman } from "@/lib/celo"
+import { verifyDepositOnChain } from "@/lib/settlement/escrow"
+import { CELO_CHAIN_ID, USDMWeiToHuman } from "@/lib/celo"
+import { formatCopm } from "@/lib/currency"
+import { notifyUser } from "@/lib/notify"
+import {
+  ensureOrderFundedEventAndPin,
+  getClientReceptionCode as getClientReceptionCodeVault,
+  dispatchOrderWithNotification as dispatchOrderWithNotificationVault,
+  verifyOrderReceptionPin as verifyOrderReceptionPinVault,
+} from "@/app/actions/vault"
+
+const ConfirmOrderSchema = z.object({
+  orderId: z.string().uuid("ID de orden inválido"),
+  txHash: z
+    .string()
+    .regex(/^0x[0-9a-fA-F]{64}$/, "Hash de transacción inválido")
+    .optional(),
+})
+
+const FulfillmentActionSchema = z.enum([
+  "accept",
+  "prepare",
+  "dispatch",
+  "deliver",
+  "reject",
+])
+
+export type FulfillmentAction = z.infer<typeof FulfillmentActionSchema>
+
+const AdvanceFulfillmentInputSchema = z.enum([
+  "accept",
+  "prepare",
+  "dispatch",
+  "ship",
+  "deliver",
+  "reject",
+])
+
+const AdvanceFulfillmentSchema = z.object({
+  orderId: z.string().uuid("ID de orden inválido"),
+  action: AdvanceFulfillmentInputSchema.transform(
+    (val): FulfillmentAction => (val === "ship" ? "dispatch" : val),
+  ),
+})
+
+interface OrderRecord {
+  id: string
+  client_id: string
+  shopkeeper_id: string
+  status: string
+  amount_USDM_wei: string | null
+  total_USDM_wei: string | null
+  fulfillment_status?: string | null
+  product_id?: string | null
+  qty?: number | null
+  escrow_address?: string | null
+  deposit_tx_hash?: string | null
+  tx_hash?: string | null
+  delivery_vault_id?: string | null
+  purchase_ref?: string | null
+}
+
+interface OrderItemRecord {
+  product_id: string
+  quantity: number
+}
+
+function computePayloadHash(payload: Record<string, unknown>): string {
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex")
+}
 
 /**
  * Client confirms an accepted order and proceeds to payment.
  *
- * This is the off-chain checkout step. It performs a real on-chain cUSD
- * balance gate before moving the order to 'awaiting_settlement'. It does NOT
- * move funds and never marks the order paid — settlement requires a deployed
- * escrow contract. On insufficient funds it returns an explicit, typed error
- * with the buyer's balance and the required amount so the UI can be specific.
+ * Performs an on-chain USDM balance check (or verifies Celo 42220 deposit receipt when txHash is supplied).
+ * When the order reaches funded (`escrowed` / `confirmed` / `funded`), records an idempotent
+ * `order.funded:<txHash>` event in `domain_events_log` (`onConflict: "event_key", ignoreDuplicates: true`)
+ * and generates + stores the encrypted 4-digit reception PIN in `delivery_vault`.
  */
-export async function confirmOrder(orderId: string) {
+export async function confirmOrder(orderId: string, txHash?: string) {
+  const parsed = ConfirmOrderSchema.safeParse({ orderId, txHash })
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message ?? "ID de orden inválido" }
+  }
+
   const supabase = await createClient()
   const {
     data: { user },
@@ -25,23 +102,75 @@ export async function confirmOrder(orderId: string) {
   try {
     const { data: order, error: oerr } = await supabase
       .from("orders")
-      .select("id, client_id, status, amount_cusd_wei, total_cusd_wei")
-      .eq("id", orderId)
-      .single()
+      .select(
+        "id, client_id, shopkeeper_id, status, amount_USDM_wei, total_USDM_wei, escrow_address, deposit_tx_hash, tx_hash, delivery_vault_id",
+      )
+      .eq("id", parsed.data.orderId)
+      .single<OrderRecord>()
     if (oerr || !order) return { ok: false as const, error: "Order not found" }
 
     if (order.client_id !== user.id) {
       return { ok: false as const, error: "Not your order" }
     }
-    if (order.status !== "pending") {
-      // Idempotent: already moved past pending. Surface current state.
-      return { ok: false as const, error: "Order is no longer pending", status: order.status }
-    }
 
-    const orderWeiRaw = String(order.total_cusd_wei ?? order.amount_cusd_wei ?? "0").split(".")[0]
+    const orderWeiRaw = String(order.total_USDM_wei ?? order.amount_USDM_wei ?? "0").split(".")[0]
     const orderWei = /^-?\d+$/.test(orderWeiRaw) ? BigInt(orderWeiRaw) : BigInt(0)
     if (orderWei <= BigInt(0)) {
       return { ok: false as const, error: "invalid_total" }
+    }
+
+    // If a Celo 42220 deposit txHash is provided for an escrow-backed order, verify on-chain directly
+    if (parsed.data.txHash && order.escrow_address) {
+      const check = await verifyDepositOnChain(
+        order.escrow_address as Address,
+        parsed.data.txHash as Hex,
+        orderWei,
+      )
+      if (!check.verified) {
+        return {
+          ok: false as const,
+          error: check.error ?? "Deposit transaction could not be verified on Celo",
+        }
+      }
+
+      const { error: txUpdateErr } = await supabase
+        .from("orders")
+        .update({
+          status: "escrowed",
+          deposit_tx_hash: parsed.data.txHash,
+          tx_hash: parsed.data.txHash,
+        })
+        .eq("id", order.id)
+        .eq("client_id", user.id)
+
+      if (txUpdateErr) {
+        return { ok: false as const, error: "Could not update order status" }
+      }
+
+      await ensureOrderFundedEventAndPin({
+        orderId: order.id,
+        clientId: user.id,
+        txHash: parsed.data.txHash,
+        deliveryVaultId: order.delivery_vault_id,
+      })
+
+      revalidatePath("/dashboard")
+      return { ok: true as const, status: "escrowed" as const, chainId: CELO_CHAIN_ID }
+    }
+
+    if (order.status !== "pending") {
+      // Idempotent: if already funded/escrowed/confirmed, ensure PIN & domain event are recorded
+      if (["escrowed", "confirmed", "funded", "settled"].includes(order.status)) {
+        const existingTx =
+          parsed.data.txHash ?? order.deposit_tx_hash ?? order.tx_hash ?? order.id
+        await ensureOrderFundedEventAndPin({
+          orderId: order.id,
+          clientId: user.id,
+          txHash: existingTx,
+          deliveryVaultId: order.delivery_vault_id,
+        })
+      }
+      return { ok: false as const, error: "Order is no longer pending", status: order.status }
     }
 
     const { data: profile } = await supabase
@@ -62,8 +191,8 @@ export async function confirmOrder(orderId: string) {
       return {
         ok: false as const,
         error: "insufficient_funds",
-        balanceCusd: cusdWeiToHuman(funds.balanceWei),
-        requiredCusd: cusdWeiToHuman(funds.requiredWei),
+        balanceUSDM: USDMWeiToHuman(funds.balanceWei),
+        requiredUSDM: USDMWeiToHuman(funds.requiredWei),
       }
     }
 
@@ -82,6 +211,18 @@ export async function confirmOrder(orderId: string) {
       return { ok: false as const, error: "Could not update order status" }
     }
 
+    // When settlement reaches a confirmed/funded state, record idempotent domain_events_log and generate PIN
+    const effectiveTxHash =
+      parsed.data.txHash ?? receipt.txHash ?? order.deposit_tx_hash ?? order.tx_hash ?? receipt.ref
+    if (receipt.status === "confirmed" || Boolean(parsed.data.txHash) || Boolean(receipt.txHash)) {
+      await ensureOrderFundedEventAndPin({
+        orderId: order.id,
+        clientId: user.id,
+        txHash: effectiveTxHash,
+        deliveryVaultId: order.delivery_vault_id,
+      })
+    }
+
     revalidatePath("/dashboard")
     return { ok: true as const, status: receipt.status }
   } catch (err) {
@@ -90,30 +231,14 @@ export async function confirmOrder(orderId: string) {
   }
 }
 
-/**
- * Seller fulfillment lifecycle. This is the missing counterpart to the buyer's
- * "POR AUTORIZAR" view: the shopkeeper reviews and advances the operational
- * state of an order without touching its payment/chain `status`.
- *
- * Role-locked to `shopkeeper_id === auth.uid()` and gated by a per-action
- * transition table so states cannot be skipped. `reject` also restores the
- * stock that checkout reserved and cancels the payment lifecycle.
- */
-export type FulfillmentAction =
-  | "accept"
-  | "prepare"
-  | "dispatch"
-  | "deliver"
-  | "reject"
-
 const FULFILLMENT_TRANSITIONS: Record<
   FulfillmentAction,
   { from: string[]; to: string; event?: string }
 > = {
   accept: { from: ["pending_review"], to: "accepted", event: "accepted" },
   prepare: { from: ["accepted"], to: "preparing" },
-  dispatch: { from: ["preparing", "accepted"], to: "dispatched", event: "shipped" },
-  deliver: { from: ["dispatched"], to: "delivered", event: "delivered" },
+  dispatch: { from: ["pending_review", "preparing", "accepted"], to: "dispatched", event: "shipped" },
+  deliver: { from: ["dispatched", "shipped"], to: "delivered", event: "delivered" },
   reject: {
     from: ["pending_review", "accepted", "preparing"],
     to: "rejected",
@@ -123,62 +248,68 @@ const FULFILLMENT_TRANSITIONS: Record<
 
 export async function advanceFulfillment(
   orderId: string,
-  action: FulfillmentAction,
+  action: FulfillmentAction | "ship",
 ) {
+  const parsed = AdvanceFulfillmentSchema.safeParse({ orderId, action })
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Acción inválida." }
+  }
+
   const supabase = await createClient()
   const {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) redirect("/auth/login")
 
-  const rule = FULFILLMENT_TRANSITIONS[action]
+  const rule = FULFILLMENT_TRANSITIONS[parsed.data.action]
   if (!rule) return { ok: false as const, error: "Acción inválida." }
 
   try {
     const { data: order, error } = await supabase
       .from("orders")
-      .select("id, shopkeeper_id, fulfillment_status, status, product_id, qty")
-      .eq("id", orderId)
-      .single()
+      .select(
+        "id, client_id, shopkeeper_id, fulfillment_status, status, product_id, qty, amount_USDM_wei, total_USDM_wei, purchase_ref, escrow_address",
+      )
+      .eq("id", parsed.data.orderId)
+      .single<OrderRecord>()
     if (error || !order)
       return { ok: false as const, error: "No encontramos la orden." }
     if (order.shopkeeper_id !== user.id)
       return { ok: false as const, error: "Esta orden no es tuya." }
 
-    const current = (order.fulfillment_status as string) ?? "pending_review"
+    const current = order.fulfillment_status ?? "pending_review"
     if (!rule.from.includes(current))
       return {
         ok: false as const,
-        error: `No puedes "${action}" una orden en estado ${current}.`,
+        error: `No puedes "${parsed.data.action}" una orden en estado ${current}.`,
         fulfillment_status: current,
       }
 
     const patch: Record<string, string> = { fulfillment_status: rule.to }
     // Rejecting the order also closes its payment lifecycle.
-    if (action === "reject") patch.status = "cancelled"
+    if (parsed.data.action === "reject") patch.status = "cancelled"
 
     const { error: uerr } = await supabase
       .from("orders")
       .update(patch)
-      .eq("id", orderId)
+      .eq("id", parsed.data.orderId)
       .eq("shopkeeper_id", user.id)
     if (uerr) {
       console.error("[advanceFulfillment] update error:", uerr)
       return { ok: false as const, error: "No pudimos actualizar la orden." }
     }
 
-    // Restore the stock checkout reserved for a rejected order. Cart orders
-    // carry order_items; legacy offer orders carry a single product_id/qty.
-    if (action === "reject") {
+    // Restore the stock checkout reserved for a rejected order.
+    if (parsed.data.action === "reject") {
       const { data: items } = await supabase
         .from("order_items")
         .select("product_id, quantity")
-        .eq("order_id", orderId)
+        .eq("order_id", parsed.data.orderId)
       const lines =
         items && items.length > 0
-          ? items.map((it) => ({ product_id: it.product_id, quantity: it.quantity }))
+          ? (items as OrderItemRecord[])
           : order.product_id
-            ? [{ product_id: order.product_id, quantity: order.qty }]
+            ? [{ product_id: order.product_id, quantity: order.qty ?? 1 }]
             : []
       for (const it of lines) {
         const { data: prod } = await supabase
@@ -190,7 +321,7 @@ export async function advanceFulfillment(
         if (prod) {
           await supabase
             .from("products")
-            .update({ stock: (prod.stock ?? 0) + (it.quantity ?? 0) })
+            .update({ stock: (prod.stock ?? 0) + it.quantity })
             .eq("id", it.product_id)
             .eq("shopkeeper_id", user.id)
         }
@@ -199,10 +330,60 @@ export async function advanceFulfillment(
 
     if (rule.event) {
       await supabase.from("order_events").insert({
-        order_id: orderId,
+        order_id: parsed.data.orderId,
         actor_id: user.id,
         event_type: rule.event,
         payload: { fulfillment_status: rule.to, by: "shopkeeper" },
+      })
+    }
+
+    // Automated zero-PII notification & idempotent domain_events_log when order is shipped/dispatched or delivered
+    if (
+      parsed.data.action === "dispatch" ||
+      parsed.data.action === "deliver"
+    ) {
+      const isDelivered = parsed.data.action === "deliver"
+      const topic = isDelivered ? "order.delivered" : "order.shipped"
+      const nowIso = new Date().toISOString()
+
+      try {
+        const admin = createAdminClient()
+        await admin.from("domain_events_log").upsert(
+          {
+            event_key: `${topic}:${order.id}`,
+            topic,
+            aggregate_id: order.id,
+            payload_hash: computePayloadHash({
+              orderId: order.id,
+              shopkeeperId: user.id,
+              fulfillmentStatus: rule.to,
+              timestamp: nowIso,
+            }),
+            status: "processed",
+            processed_at: nowIso,
+          },
+          { onConflict: "event_key", ignoreDuplicates: true },
+        )
+      } catch (err: unknown) {
+        const reason = err instanceof Error ? err.name : "domain_event_log_skipped"
+        console.warn("[advanceFulfillment] domain_events_log note:", reason)
+      }
+
+      const rawWei = String(order.total_USDM_wei ?? order.amount_USDM_wei ?? "0").split(".")[0]
+      const wei = /^-?\d+$/.test(rawWei) ? BigInt(rawWei) : BigInt(0)
+      const refLabel = order.purchase_ref ?? order.id.slice(0, 8)
+
+      await notifyUser({
+        userId: order.client_id,
+        kind: isDelivered ? "order.delivered" : "order.dispatched",
+        body: isDelivered
+          ? `Tu pedido ${refLabel} ha sido entregado. Gracias por comprar en LANARK.`
+          : `Tu pedido ${refLabel} fue despachado. Ten listo tu PIN de 4 dígitos para entregarlo al domiciliario.`,
+        orderId: order.id,
+        amountUsdm: USDMWeiToHuman(wei),
+        amountCopm: formatCopm(wei),
+        amountWei: wei.toString(),
+        escrowAddress: order.escrow_address ?? undefined,
       })
     }
 
@@ -213,3 +394,16 @@ export async function advanceFulfillment(
     return { ok: false as const, error: "No pudimos procesar la orden." }
   }
 }
+
+export async function getClientReceptionCode(rawInput?: unknown) {
+  return getClientReceptionCodeVault(rawInput)
+}
+
+export async function dispatchOrderWithNotification(rawInput: unknown) {
+  return dispatchOrderWithNotificationVault(rawInput)
+}
+
+export async function verifyOrderReceptionPin(rawInput: unknown) {
+  return verifyOrderReceptionPinVault(rawInput)
+}
+

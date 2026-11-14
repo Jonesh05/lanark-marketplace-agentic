@@ -21,9 +21,16 @@ export default async function FavoritesPage() {
     .select("product_id, created_at, products(*)")
     .order("created_at", { ascending: false })
 
-  const items = ((favs ?? []) as any[])
+interface FavoriteRow {
+  product_id: string
+  created_at: string
+  products: Product | Product[] | null
+}
+
+  const rows = (favs ?? []) as unknown as FavoriteRow[]
+  const items = rows
     .map((f) => (Array.isArray(f.products) ? f.products[0] : f.products))
-    .filter(Boolean) as Product[]
+    .filter((p): p is Product => Boolean(p))
 
   return (
     <div className="min-h-svh">

@@ -2,7 +2,7 @@ import Link from "next/link"
 import Image from "next/image"
 import type { Product } from "@/lib/types"
 import { formatPrice } from "@/lib/format"
-import AddToListButton from "@/components/ui/add-to-list"
+import AddToListButton, { NegotiateButton } from "@/components/ui/add-to-list"
 import FavoriteButton from "@/components/ui/favorite-button"
 import ProductQuickView from "@/components/product-quick-view"
 
@@ -235,16 +235,29 @@ export function ProductCard({
           <StockBadge stock={product.stock} />
         </div>
 
-        <div className="mt-1 flex items-center gap-1.5">
-          {!isSoldOut && <AddToListButton productId={product.id} />}
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          {!isSoldOut && product.active !== false && (
+            <>
+              <AddToListButton
+                productId={product.id}
+                productTitle={product.title}
+                storeSlug={product.store_slug}
+              />
+              <NegotiateButton
+                productId={product.id}
+                productTitle={product.title}
+                storeSlug={product.store_slug}
+              />
+            </>
+          )}
           <Link
             href={`/marketplace/${product.id}`}
             className={
-              "inline-flex items-center gap-1 rounded border border-border/40 bg-card/20 px-2 py-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground transition-colors hover:border-accent/40 hover:text-accent " +
-              (isSoldOut ? "flex-1 justify-center" : "")
+              "inline-flex items-center justify-center gap-1 rounded border border-border/40 bg-card/20 px-2 py-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground transition-colors hover:border-accent/40 hover:text-accent " +
+              (isSoldOut ? "flex-1" : "ml-auto")
             }
           >
-            {isSoldOut ? "Ver" : "Ver producto"}
+            {isSoldOut ? "Ver" : "Ver"}
           </Link>
         </div>
       </div>

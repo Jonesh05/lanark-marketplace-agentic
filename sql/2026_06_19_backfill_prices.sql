@@ -1,24 +1,24 @@
--- Backfill zero unit_price_cusd_wei in cart_items, order_items and orders.
+-- Backfill zero unit_price_USDM_wei in cart_items, order_items and orders.
 --
 -- Root cause: rows inserted before the cart-add route began populating
--- unit_price_cusd_wei (fix deployed in commit 7cf43e6) have '0' in that
+-- unit_price_USDM_wei (fix deployed in commit 7cf43e6) have '0' in that
 -- column, which flows through checkout_cart and produces orders with
--- total_cusd_wei=0, which settlement.ts rejects as "El total de la orden
+-- total_USDM_wei=0, which settlement.ts rejects as "El total de la orden
 -- no es válido."
 --
 -- Pricing formula mirrors lib/pricing.ts:
---   USD  → price_cents * 10^16  (cents → cUSD wei)
+--   USD  → price_cents * 10^16  (cents → USDM wei)
 --   COP  → price_cents * 10^18 / 400_000
 --          (COP-cents ÷ 100 = pesos ÷ 4 000 COP/USD × 10^18 wei)
---   price_cusd column (if set and > 0) takes precedence over cents.
+--   price_USDM column (if set and > 0) takes precedence over cents.
 
 -- ── cart_items ──────────────────────────────────────────────────────────────
 UPDATE cart_items ci
-SET unit_price_cusd_wei = (
+SET unit_price_USDM_wei = (
   SELECT
     CASE
-      WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-        THEN (p.price_cusd * 1000000000000000000)::numeric(78,0)
+      WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+        THEN (p.price_USDM * 1000000000000000000)::numeric(78,0)
       WHEN p.currency = 'USD'
         THEN (p.price_cents::numeric * 10000000000000000)::numeric(78,0)
       WHEN p.currency = 'COP'
@@ -28,17 +28,17 @@ SET unit_price_cusd_wei = (
   FROM products p
   WHERE p.id = ci.product_id
 )
-WHERE ci.unit_price_cusd_wei = 0
+WHERE ci.unit_price_USDM_wei = 0
   AND EXISTS (SELECT 1 FROM products p WHERE p.id = ci.product_id);
 
 -- ── order_items ──────────────────────────────────────────────────────────────
 UPDATE order_items oi
 SET
-  unit_price_cusd_wei = (
+  unit_price_USDM_wei = (
     SELECT
       CASE
-        WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-          THEN (p.price_cusd * 1000000000000000000)::numeric(78,0)
+        WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+          THEN (p.price_USDM * 1000000000000000000)::numeric(78,0)
         WHEN p.currency = 'USD'
           THEN (p.price_cents::numeric * 10000000000000000)::numeric(78,0)
         WHEN p.currency = 'COP'
@@ -48,12 +48,12 @@ SET
     FROM products p
     WHERE p.id = oi.product_id
   ),
-  line_total_cusd_wei = (
+  line_total_USDM_wei = (
     SELECT
       (
         CASE
-          WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-            THEN (p.price_cusd * 1000000000000000000)::numeric(78,0)
+          WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+            THEN (p.price_USDM * 1000000000000000000)::numeric(78,0)
           WHEN p.currency = 'USD'
             THEN (p.price_cents::numeric * 10000000000000000)::numeric(78,0)
           WHEN p.currency = 'COP'
@@ -64,7 +64,7 @@ SET
     FROM products p
     WHERE p.id = oi.product_id
   )
-WHERE oi.unit_price_cusd_wei = 0
+WHERE oi.unit_price_USDM_wei = 0
   AND EXISTS (SELECT 1 FROM products p WHERE p.id = oi.product_id);
 
 -- ── orders ───────────────────────────────────────────────────────────────────
@@ -72,24 +72,24 @@ WHERE oi.unit_price_cusd_wei = 0
 -- Only re-derive orders whose total was 0 and which have at least one item.
 UPDATE orders o
 SET
-  total_cusd_wei   = sub.total,
-  amount_cusd_wei  = sub.total
+  total_USDM_wei   = sub.total,
+  amount_USDM_wei  = sub.total
 FROM (
-  SELECT order_id, SUM(line_total_cusd_wei)::numeric(78,0) AS total
+  SELECT order_id, SUM(line_total_USDM_wei)::numeric(78,0) AS total
   FROM order_items
   GROUP BY order_id
-  HAVING SUM(line_total_cusd_wei) > 0
+  HAVING SUM(line_total_USDM_wei) > 0
 ) sub
 WHERE o.id       = sub.order_id
-  AND (o.total_cusd_wei IS NULL OR o.total_cusd_wei = 0);
+  AND (o.total_USDM_wei IS NULL OR o.total_USDM_wei = 0);
 
 -- ── checkout_cart (robustness patch) ─────────────────────────────────────────
--- Rewrite the function so it computes unit_price_cusd_wei from the products
+-- Rewrite the function so it computes unit_price_USDM_wei from the products
 -- table directly rather than trusting the cached value in cart_items. This
 -- prevents a recurrence if any future cart-add bypasses the validation guard.
 
 CREATE OR REPLACE FUNCTION checkout_cart(p_shipping_address text)
-RETURNS TABLE (order_id uuid, shopkeeper_id uuid, total_cusd_wei numeric, purchase_ref text)
+RETURNS TABLE (order_id uuid, shopkeeper_id uuid, total_USDM_wei numeric, purchase_ref text)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
@@ -132,8 +132,8 @@ BEGIN
     FOR v_item IN
       SELECT ci.product_id, ci.quantity,
              ci.unit_price_cents, ci.currency,
-             ci.unit_price_cusd_wei,
-             p.price_cusd          AS p_cusd,
+             ci.unit_price_USDM_wei,
+             p.price_USDM          AS p_USDM,
              p.price_cents         AS p_price_cents,
              p.currency            AS p_currency
       FROM cart_items ci
@@ -151,11 +151,11 @@ BEGIN
       END IF;
 
       -- Prefer the cached wei price; fall back to products table so that
-      -- old cart rows (unit_price_cusd_wei = 0) still produce a correct total.
-      IF v_item.unit_price_cusd_wei > 0 THEN
-        v_price_wei := v_item.unit_price_cusd_wei;
-      ELSIF v_item.p_cusd IS NOT NULL AND v_item.p_cusd > 0 THEN
-        v_price_wei := (v_item.p_cusd * 1000000000000000000)::numeric(78,0);
+      -- old cart rows (unit_price_USDM_wei = 0) still produce a correct total.
+      IF v_item.unit_price_USDM_wei > 0 THEN
+        v_price_wei := v_item.unit_price_USDM_wei;
+      ELSIF v_item.p_USDM IS NOT NULL AND v_item.p_USDM > 0 THEN
+        v_price_wei := (v_item.p_USDM * 1000000000000000000)::numeric(78,0);
       ELSIF v_item.p_currency = 'USD' THEN
         v_price_wei := (v_item.p_price_cents::numeric * 10000000000000000)::numeric(78,0);
       ELSIF v_item.p_currency = 'COP' THEN
@@ -173,7 +173,7 @@ BEGIN
 
     INSERT INTO orders (
       client_id, shopkeeper_id, source, status, qty,
-      amount_cusd_wei, total_cusd_wei, shipping_address, purchase_ref
+      amount_USDM_wei, total_USDM_wei, shipping_address, purchase_ref
     ) VALUES (
       v_uid, v_grp.sk, 'direct', 'preinscribed', v_qty,
       v_total, v_total, p_shipping_address, v_ref
@@ -181,7 +181,7 @@ BEGIN
 
     INSERT INTO order_items (
       order_id, product_id, shopkeeper_id, title_snapshot, quantity,
-      unit_price_cents, currency, unit_price_cusd_wei, line_total_cusd_wei
+      unit_price_cents, currency, unit_price_USDM_wei, line_total_USDM_wei
     )
     SELECT
       v_order_id,
@@ -192,9 +192,9 @@ BEGIN
       ci.unit_price_cents,
       ci.currency,
       CASE
-        WHEN ci.unit_price_cusd_wei > 0 THEN ci.unit_price_cusd_wei
-        WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-          THEN (p.price_cusd * 1000000000000000000)::numeric(78,0)
+        WHEN ci.unit_price_USDM_wei > 0 THEN ci.unit_price_USDM_wei
+        WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+          THEN (p.price_USDM * 1000000000000000000)::numeric(78,0)
         WHEN p.currency = 'USD'
           THEN (p.price_cents::numeric * 10000000000000000)::numeric(78,0)
         WHEN p.currency = 'COP'
@@ -202,9 +202,9 @@ BEGIN
         ELSE 0
       END,
       CASE
-        WHEN ci.unit_price_cusd_wei > 0 THEN ci.unit_price_cusd_wei * ci.quantity
-        WHEN p.price_cusd IS NOT NULL AND p.price_cusd > 0
-          THEN (p.price_cusd * 1000000000000000000 * ci.quantity)::numeric(78,0)
+        WHEN ci.unit_price_USDM_wei > 0 THEN ci.unit_price_USDM_wei * ci.quantity
+        WHEN p.price_USDM IS NOT NULL AND p.price_USDM > 0
+          THEN (p.price_USDM * 1000000000000000000 * ci.quantity)::numeric(78,0)
         WHEN p.currency = 'USD'
           THEN (p.price_cents::numeric * 10000000000000000 * ci.quantity)::numeric(78,0)
         WHEN p.currency = 'COP'
@@ -221,12 +221,12 @@ BEGIN
             jsonb_build_object(
               'status', 'preinscribed',
               'source', 'direct',
-              'total_cusd_wei', v_total::text
+              'total_USDM_wei', v_total::text
             ));
 
     order_id      := v_order_id;
     shopkeeper_id := v_grp.sk;
-    total_cusd_wei := v_total;
+    total_USDM_wei := v_total;
     purchase_ref  := v_ref;
     RETURN NEXT;
   END LOOP;

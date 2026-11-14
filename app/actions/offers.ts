@@ -4,21 +4,39 @@ import { z } from "zod"
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
-import { cusdToWei } from "@/lib/celo"
+import { USDMToWei } from "@/lib/celo"
+import { NegotiationBand } from "@/domain/value-objects/negotiation-band"
 
 const PlaceOfferInput = z.object({
   product_id: z.string().uuid(),
   qty: z.coerce.number().int().min(1),
-  amount_cusd: z.coerce.number().positive(),
+  amount_USDM: z.coerce.number().positive(),
 })
 
-// Server-authoritative listing floor in cUSD wei. cUSD is a USD stablecoin:
-// USD-priced listings map 1:1; COP-priced listings use the same ~4000 COP/USD
-// rate the offer form suggests so the floor matches the UI's starting quote.
+const DecideOfferInput = z.object({
+  offerId: z.string().uuid("ID de oferta inválido"),
+  decision: z.enum(["accepted", "rejected"]),
+})
+
+interface ProductRelation {
+  shopkeeper_id: string
+  stock: number
+}
+
+interface OfferQueryResult {
+  id: string
+  product_id: string
+  client_id: string
+  qty: number
+  amount_USDM_wei: string
+  products: ProductRelation | ProductRelation[] | null
+}
+
+// Server-authoritative listing price in USDM wei.
 function listingFloorWei(priceCents: number, currency: string): bigint {
   const usdRate = currency === "COP" ? 4000 : 1
   const humanUsd = priceCents / 100 / usdRate
-  return cusdToWei(humanUsd)
+  return USDMToWei(humanUsd)
 }
 
 export async function placeOffer(formData: FormData) {
@@ -31,7 +49,7 @@ export async function placeOffer(formData: FormData) {
   const parsed = PlaceOfferInput.safeParse({
     product_id: formData.get("product_id"),
     qty: formData.get("qty"),
-    amount_cusd: formData.get("amount_cusd"),
+    amount_USDM: formData.get("amount_USDM"),
   })
   if (!parsed.success) {
     return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Invalid input" }
@@ -54,11 +72,17 @@ export async function placeOffer(formData: FormData) {
     return { ok: false as const, error: "Not enough stock" }
   }
 
-  const amountWei = cusdToWei(parsed.data.amount_cusd)
-  const floorWei = listingFloorWei(product.price_cents, product.currency)
-  // Allow a small negotiation margin below list (10%), but reject dust offers.
-  if (amountWei < (floorWei * BigInt(90)) / BigInt(100)) {
-    return { ok: false as const, error: "Offer is below the acceptable minimum for this listing" }
+  const amountWei = USDMToWei(parsed.data.amount_USDM)
+  const listPriceWei = listingFloorWei(product.price_cents, product.currency)
+
+  // Enforce authoritative NegotiationBand (82%–100%) invariant
+  const band = NegotiationBand.fromWei(listPriceWei)
+  const validation = band.validate(amountWei)
+  if (!validation.valid) {
+    return {
+      ok: false as const,
+      error: validation.reason ?? "Offer is below the acceptable 82% minimum for this listing",
+    }
   }
 
   const { error, data } = await supabase
@@ -67,13 +91,13 @@ export async function placeOffer(formData: FormData) {
       product_id: parsed.data.product_id,
       client_id: user.id,
       qty: parsed.data.qty,
-      amount_cusd_wei: amountWei.toString(),
+      amount_USDM_wei: amountWei.toString(),
       status: "pending",
     })
     .select("id")
     .single()
 
-  if (error) return { ok: false as const, error: "Could not place offer" }
+  if (error || !data) return { ok: false as const, error: "Could not place offer" }
 
   revalidatePath("/dashboard")
   revalidatePath(`/marketplace/${parsed.data.product_id}`)
@@ -84,46 +108,53 @@ export async function decideOffer(
   offerId: string,
   decision: "accepted" | "rejected",
 ) {
+  const parsed = DecideOfferInput.safeParse({ offerId, decision })
+  if (!parsed.success) {
+    return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Invalid input" }
+  }
+
   const supabase = await createClient()
   const {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) redirect("/auth/login")
 
-  const { data: offer, error: oerr } = await supabase
+  const { data: offerRaw, error: oerr } = await supabase
     .from("offers")
-    .select("*, products!inner(shopkeeper_id, stock)")
-    .eq("id", offerId)
+    .select("id, product_id, client_id, qty, amount_USDM_wei, products!inner(shopkeeper_id, stock)")
+    .eq("id", parsed.data.offerId)
     .single()
-  if (oerr || !offer) return { ok: false as const, error: "Offer not found" }
+  if (oerr || !offerRaw) return { ok: false as const, error: "Offer not found" }
 
-  // RLS already enforces this, but double-check.
-  if ((offer as any).products.shopkeeper_id !== user.id) {
+  const offer = offerRaw as unknown as OfferQueryResult
+  const productRelation = Array.isArray(offer.products) ? offer.products[0] : offer.products
+
+  if (!productRelation || productRelation.shopkeeper_id !== user.id) {
     return { ok: false as const, error: "Not your product" }
   }
 
   const { error } = await supabase
     .from("offers")
-    .update({ status: decision, decided_at: new Date().toISOString() })
-    .eq("id", offerId)
+    .update({ status: parsed.data.decision, decided_at: new Date().toISOString() })
+    .eq("id", parsed.data.offerId)
   if (error) return { ok: false as const, error: "Could not update offer" }
 
   // On acceptance, promote the offer to an order in 'pending'. The unique
   // index orders_offer_uq makes this idempotent: a duplicate accept inserts
   // nothing and is not treated as a failure.
-  if (decision === "accepted") {
-    const o = offer as any
+  if (parsed.data.decision === "accepted") {
     const { error: ierr } = await supabase.from("orders").insert({
-      offer_id: o.id,
-      product_id: o.product_id,
-      client_id: o.client_id,
+      offer_id: offer.id,
+      product_id: offer.product_id,
+      client_id: offer.client_id,
       shopkeeper_id: user.id,
-      qty: o.qty,
-      amount_cusd_wei: o.amount_cusd_wei,
+      qty: offer.qty,
+      amount_USDM_wei: offer.amount_USDM_wei,
       status: "pending",
     })
     // Ignore unique-violation (23505): order already exists for this offer.
-    if (ierr && (ierr as any).code !== "23505") {
+    const errCode = (ierr as { code?: string } | null)?.code
+    if (ierr && errCode !== "23505") {
       return { ok: false as const, error: "Offer accepted but order could not be created" }
     }
   }

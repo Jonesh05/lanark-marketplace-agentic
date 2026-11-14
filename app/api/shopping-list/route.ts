@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { createRouteHandlerClient } from '@/lib/supabase/route'
 import { productUnitPriceWeiStr } from '@/lib/pricing'
@@ -21,8 +22,19 @@ const BodyDelete = z.object({ id: z.string().uuid() })
 
 const GENERIC = 'No pudimos actualizar tu carrito. Intenta de nuevo.'
 
+interface ProductRow {
+  id: string
+  price_cents: number
+  currency: string
+  price_USDM?: number | string | null
+  price_cusd?: number | string | null
+  stock: number
+  active: boolean
+  shopkeeper_id: string | null
+}
+
 async function openCartId(
-  supabase: any,
+  supabase: SupabaseClient,
   userId: string,
 ): Promise<{ id?: string; error?: string }> {
   const { data: existing, error: selErr } = await supabase
@@ -30,7 +42,7 @@ async function openCartId(
     .select('id')
     .eq('user_id', userId)
     .eq('status', 'open')
-    .maybeSingle()
+    .maybeSingle<{ id: string }>()
   if (selErr) return { error: selErr.message }
   if (existing?.id) return { id: existing.id }
 
@@ -38,7 +50,7 @@ async function openCartId(
     .from('carts')
     .insert({ user_id: userId, status: 'open' })
     .select('id')
-    .single()
+    .single<{ id: string }>()
   if (insErr) return { error: insErr.message }
   return { id: created.id }
 }
@@ -58,7 +70,7 @@ export async function GET() {
     const { data, error } = await supabase
       .from('cart_items')
       .select(
-        'id, product_id, quantity, unit_price_cents, currency, unit_price_cusd_wei, products(title, image_url, thumbnail_url, price_cop)',
+        '*, products(title, image_url, thumbnail_url, price_cop)',
       )
       .eq('cart_id', cart.id)
       .order('created_at', { ascending: false })
@@ -83,12 +95,13 @@ export async function POST(req: NextRequest) {
     if (!user)
       return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
-    // Read the product to snapshot its final price and validate availability.
+    // Read the product with select('*') so it works whether the live DB column
+    // is named price_USDM or price_cusd.
     const { data: product, error: pErr } = await supabase
       .from('products')
-      .select('id, price_cents, currency, price_cusd, stock, active, shopkeeper_id')
+      .select('*')
       .eq('id', product_id)
-      .maybeSingle()
+      .maybeSingle<ProductRow>()
     if (pErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
     if (!product || !product.active)
       return NextResponse.json({ ok: false, error: 'Este producto no está disponible.' }, { status: 404 })
@@ -99,11 +112,17 @@ export async function POST(req: NextRequest) {
     if (cart.error || !cart.id)
       return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
 
-    const unitWei = productUnitPriceWeiStr(
-      product.price_cents,
-      product.currency,
-      product.price_cusd,
-    )
+    const rawPriceUSDM = product.price_USDM ?? product.price_cusd ?? null
+    let unitWei = '0'
+    try {
+      unitWei = productUnitPriceWeiStr(
+        product.price_cents,
+        product.currency,
+        rawPriceUSDM,
+      )
+    } catch {
+      unitWei = '0'
+    }
     if (unitWei === '0') {
       return NextResponse.json(
         { ok: false, error: 'Este producto no tiene un precio de liquidación válido.' },
@@ -117,38 +136,73 @@ export async function POST(req: NextRequest) {
       .select('id, quantity')
       .eq('cart_id', cart.id)
       .eq('product_id', product_id)
-      .maybeSingle()
+      .maybeSingle<{ id: string; quantity: number }>()
 
     if (existing?.id) {
       const nextQty = Math.min(existing.quantity + quantity, product.stock)
+      const nowIso = new Date().toISOString()
       const { data, error } = await supabase
         .from('cart_items')
         .update({
           quantity: nextQty,
-          unit_price_cusd_wei: unitWei,
-          updated_at: new Date().toISOString(),
+          unit_price_USDM_wei: unitWei,
+          updated_at: nowIso,
         })
         .eq('id', existing.id)
         .select()
         .single()
-      if (error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+      if (error) {
+        if (error.message.includes('unit_price_USDM_wei')) {
+          const { data: fallbackData, error: fallbackErr } = await supabase
+            .from('cart_items')
+            .update({
+              quantity: nextQty,
+              unit_price_cusd_wei: unitWei,
+              updated_at: nowIso,
+            })
+            .eq('id', existing.id)
+            .select()
+            .single()
+          if (fallbackErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+          return NextResponse.json({ ok: true, item: fallbackData })
+        }
+        return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+      }
       return NextResponse.json({ ok: true, item: data })
+    }
+
+    const baseInsert = {
+      cart_id: cart.id,
+      product_id,
+      shopkeeper_id: product.shopkeeper_id,
+      quantity,
+      unit_price_cents: product.price_cents,
+      currency: product.currency,
     }
 
     const { data, error } = await supabase
       .from('cart_items')
       .insert({
-        cart_id: cart.id,
-        product_id,
-        shopkeeper_id: product.shopkeeper_id,
-        quantity,
-        unit_price_cents: product.price_cents,
-        currency: product.currency,
-        unit_price_cusd_wei: unitWei,
+        ...baseInsert,
+        unit_price_USDM_wei: unitWei,
       })
       .select()
       .single()
-    if (error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+    if (error) {
+      if (error.message.includes('unit_price_USDM_wei')) {
+        const { data: fallbackData, error: fallbackErr } = await supabase
+          .from('cart_items')
+          .insert({
+            ...baseInsert,
+            unit_price_cusd_wei: unitWei,
+          })
+          .select()
+          .single()
+        if (fallbackErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+        return NextResponse.json({ ok: true, item: fallbackData })
+      }
+      return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+    }
     return NextResponse.json({ ok: true, item: data })
   } catch {
     return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })

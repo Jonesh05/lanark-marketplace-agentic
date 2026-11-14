@@ -57,7 +57,7 @@ export const onchainSettlement: SettlementProvider = {
       amountWei,
       feesWei,
       expiresAt: Math.floor(Date.now() / 1000) + 300,
-      currency: "cUSD",
+      currency: "USDM",
       chainId: settlementChainId(),
     }
   },

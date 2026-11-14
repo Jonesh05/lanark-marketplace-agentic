@@ -15,7 +15,7 @@
 - Usuario comprador cuenta con wallet conectada (MetaMask, WalletConnect)
 - Usuario vendedor tiene perfil activo
 - Producto disponible en marketplace
-- cUSD disponible en wallet del comprador
+- USDM disponible en wallet del comprador
 
 #### Casos de Prueba:
 
@@ -71,8 +71,8 @@
 | ID | Descripción | Pasos | Criterios de Aceptación |
 |----|-------------|-------|------------------------|
 | INT-101 | Escrow creado y fondos bloqueados | 1. Pago confirmado<br>2. Sistema crea contrato escrow<br>3. Fondos bajo control smart contract | Escrow address visible en blockchain explorer, saldo = monto transacción |
-| INT-102 | Liberación escrow a seller | 1. Buyer confirma "Entrega recibida"<br>2. Sistema ejecuta contrato liberación<br>3. Fondos transferidos a seller wallet | cUSD en wallet seller incrementa, on-chain settlement confirmado en <60s |
-| INT-103 | Reembolso (refund escrow) | 1. Buyer cancela o dispute antes de entrega<br>2. Sistema ejecuta refund<br>3. Fondos reversos a buyer | cUSD en wallet buyer recuperado, transacción refund on-chain visible |
+| INT-102 | Liberación escrow a seller | 1. Buyer confirma "Entrega recibida"<br>2. Sistema ejecuta contrato liberación<br>3. Fondos transferidos a seller wallet | USDM en wallet seller incrementa, on-chain settlement confirmado en <60s |
+| INT-103 | Reembolso (refund escrow) | 1. Buyer cancela o dispute antes de entrega<br>2. Sistema ejecuta refund<br>3. Fondos reversos a buyer | USDM en wallet buyer recuperado, transacción refund on-chain visible |
 | INT-104 | Comisiones marketplace deducidas | 1. Transacción completada<br>2. Revisar saldo final seller<br>3. Comisión marketplace (e.g., 2.5%) deducida | Monto seller = monto_original - (comisión%) - (gas fees), correcto al 100% |
 
 ### 2.3 Webhook & Notificaciones

@@ -4,9 +4,9 @@ pragma solidity ^0.8.20;
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 /// @title MockERC20
-/// @notice Test-only cUSD stand-in: 18 decimals, open mint. Used by Foundry
+/// @notice Test-only USDM stand-in: 18 decimals, open mint. Used by Foundry
 /// tests and may be deployed to Celo Sepolia as the settlement token when no
-/// canonical test cUSD is available. NEVER deploy to mainnet.
+/// canonical test USDM is available. NEVER deploy to mainnet.
 contract MockERC20 is ERC20 {
     uint8 private immutable _decimals;
 

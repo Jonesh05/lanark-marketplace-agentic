@@ -87,7 +87,7 @@ export function WalletManage({
 }) {
   const { address, isConnected, chain } = useAccount()
   // guard useAppKit to avoid init race where AppKit throws during startup
-  let appKit: any = null
+  let appKit: ReturnType<typeof useAppKit> | null = null
   try {
     appKit = useAppKit()
   } catch (e) {
@@ -110,7 +110,7 @@ export function WalletManage({
     setRefreshing(true)
     try {
       const client = publicClient()
-      // cUSD is the settlement asset; native CELO only covers gas. Read both so
+      // USDM is the settlement asset; native CELO only covers gas. Read both so
       // a seller still waiting on their first payout sees the gas they actually
       // hold (what wallets like MetaMask surface) instead of just "0.00".
       const [wei, nativeWei] = await Promise.all([
@@ -215,11 +215,11 @@ export function WalletManage({
           action={
             liveAddress
               ? {
-                  label: refreshing ? copy.wallet.loading : copy.wallet.refresh,
-                  onClick: () => loadBalance(liveAddress),
-                  icon: RefreshCcw,
-                  spin: refreshing,
-                }
+                label: refreshing ? copy.wallet.loading : copy.wallet.refresh,
+                onClick: () => loadBalance(liveAddress),
+                icon: RefreshCcw,
+                spin: refreshing,
+              }
               : undefined
           }
         />
@@ -312,7 +312,7 @@ export function WalletManage({
                   Networks
                 </Button>
                 <Button
-                  onClick={() => disconnectAsync().catch(() => {})}
+                  onClick={() => disconnectAsync().catch(() => { })}
                   variant="ghost"
                   className="h-9 gap-2 text-muted-foreground"
                 >

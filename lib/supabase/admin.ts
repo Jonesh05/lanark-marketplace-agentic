@@ -1,5 +1,13 @@
 import { createClient as createSupabaseClient } from "@supabase/supabase-js"
 
+function timeoutFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(2500)
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal
+  return fetch(input, { ...init, signal })
+}
+
 /**
  * Service-role client. Use ONLY on the server. Never inside RSC components
  * that render to the client - keep this strictly inside route handlers and
@@ -12,6 +20,9 @@ export function createAdminClient() {
     throw new Error("Supabase admin env vars are not configured")
   }
   return createSupabaseClient(url, serviceKey, {
+    global: {
+      fetch: timeoutFetch,
+    },
     auth: {
       autoRefreshToken: false,
       persistSession: false,

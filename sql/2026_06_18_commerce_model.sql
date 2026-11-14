@@ -3,7 +3,7 @@
 -- offer->order flow keeps working (orders.product_id stays populated for
 -- single-item orders); multi-item orders also write order_items.
 --
--- Money base unit: cUSD wei (numeric 78,0), consistent with amount_cusd_wei.
+-- Money base unit: USDM wei (numeric 78,0), consistent with amount_USDM_wei.
 -- On-chain = sale settlement + value record (order_events.tx_hash). Off-chain =
 -- cart, purchases, history. PII (shipping address) stays off-chain, minimized.
 
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS cart_items (
   -- price snapshot at add-time (final price, no negotiation)
   unit_price_cents integer NOT NULL,
   currency text NOT NULL DEFAULT 'USD',
-  unit_price_cusd_wei numeric(78,0) NOT NULL,
+  unit_price_USDM_wei numeric(78,0) NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (cart_id, product_id)
@@ -90,8 +90,8 @@ ALTER TABLE orders ALTER COLUMN product_id DROP NOT NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'offer'
   CHECK (source IN ('offer','direct','agent'));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS store_id uuid REFERENCES stores(id) ON DELETE SET NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS total_cusd_wei numeric(78,0);
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost_cusd_wei numeric(78,0);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS total_USDM_wei numeric(78,0);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost_USDM_wei numeric(78,0);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address text;     -- off-chain PII, minimized
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_address_hash text;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS purchase_ref text;          -- human purchase ID
@@ -120,8 +120,8 @@ CREATE TABLE IF NOT EXISTS order_items (
   quantity integer NOT NULL CHECK (quantity > 0),
   unit_price_cents integer NOT NULL,
   currency text NOT NULL DEFAULT 'USD',
-  unit_price_cusd_wei numeric(78,0) NOT NULL,
-  line_total_cusd_wei numeric(78,0) NOT NULL,
+  unit_price_USDM_wei numeric(78,0) NOT NULL,
+  line_total_USDM_wei numeric(78,0) NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);

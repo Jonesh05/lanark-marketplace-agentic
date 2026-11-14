@@ -4,6 +4,18 @@ import { ProductCard } from "@/components/product-card"
 import type { Product } from "@/lib/types"
 import copy from "@/lib/copy/en"
 
+function resolveRailStoreName(name: string, items: Product[]): string {
+  const cleaned = name.trim()
+  if (cleaned && cleaned.toLowerCase() !== "tienda") {
+    return cleaned
+  }
+  const fromItem = items[0]?.store_name?.trim()
+  if (fromItem && fromItem.toLowerCase() !== "tienda") {
+    return fromItem
+  }
+  return "Comercio Verificado"
+}
+
 /**
  * Client-facing seller band: a soft-bordered block that groups one store's
  * products in a horizontally scrollable rail. The store name is an action
@@ -21,6 +33,8 @@ export function StoreRail({
 }) {
   if (items.length === 0) return null
 
+  const resolvedName = resolveRailStoreName(name, items)
+
   return (
     <section className="rounded-2xl border border-border/60 bg-card/30 p-4 sm:p-5">
       <header className="mb-4 flex items-end justify-between gap-3">
@@ -32,15 +46,17 @@ export function StoreRail({
             <Link
               href={`/store/${slug}`}
               className="group/store inline-flex items-center gap-1.5"
-              aria-label={`${copy.store.viewStore} ${name}`}
+              aria-label={`Ver ${resolvedName}`}
             >
               <h3 className="truncate font-serif text-xl tracking-tight transition-colors group-hover/store:text-accent">
-                {name}
+                {resolvedName}
               </h3>
               <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover/store:text-accent" />
             </Link>
           ) : (
-            <h3 className="truncate font-serif text-xl tracking-tight">{name}</h3>
+            <h3 className="truncate font-serif text-xl tracking-tight">
+              {resolvedName}
+            </h3>
           )}
         </div>
         {slug && (
@@ -48,7 +64,7 @@ export function StoreRail({
             href={`/store/${slug}`}
             className="shrink-0 font-mono text-[10px] uppercase tracking-widest text-muted-foreground transition-colors hover:text-accent"
           >
-            {copy.store.viewStore} →
+            Ver {resolvedName} ↗
           </Link>
         )}
       </header>

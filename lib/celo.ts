@@ -3,7 +3,7 @@ import { defineChain } from "viem"
 import { createPublicClient, http, formatUnits, parseUnits, getAddress } from "viem"
 
 /**
- * Settlement chain. cUSD is the settlement asset (18 decimals). The active
+ * Settlement chain. USDM is the settlement asset (18 decimals). The active
  * chain and settlement-token address are parameterized by environment so the
  * same code runs against Celo mainnet and Celo Sepolia testnet (Alfajores is
  * deprecated; Celo Sepolia is the current official testnet, chainId 11142220).
@@ -27,11 +27,11 @@ export const celoSepolia = defineChain({
   testnet: true,
 })
 
-// Canonical cUSD on Celo mainnet (fallback / mainnet default).
-export const CUSD_ADDRESS =
+// Canonical USDM on Celo mainnet (fallback / mainnet default).
+export const USDM_ADDRESS =
   "0x765DE816845861e75A25fCA122bb6898B8B1282a" as const
 
-export const CUSD_DECIMALS = 18
+export const USDM_DECIMALS = 18
 
 /**
  * User-facing settlement-token symbol. The on-chain asset is Mento's dollar
@@ -43,11 +43,11 @@ export const SETTLEMENT_SYMBOL = "USDm"
 /**
  * Active settlement-token address, parameterized by env. On testnet this is
  * the deployed test asset (USDm / Mento Dollar, or a MockERC20 deployed for
- * testnet) supplied via LANARK_SETTLEMENT_TOKEN. Falls back to mainnet cUSD.
+ * testnet) supplied via LANARK_SETTLEMENT_TOKEN. Falls back to mainnet USDM.
  */
 export function settlementToken(): `0x${string}` {
   const raw = process.env.LANARK_SETTLEMENT_TOKEN
-  return raw ? getAddress(raw) : CUSD_ADDRESS
+  return raw ? getAddress(raw) : USDM_ADDRESS
 }
 
 /** Active settlement chain id, parameterized by env (defaults to mainnet). */
@@ -133,21 +133,21 @@ export function publicClient() {
   })
 }
 
-// cUSD is the functional base unit of the domain. All amounts are stored and
+// USDM is the functional base unit of the domain. All amounts are stored and
 // passed as on-chain wei (18 decimals). Never reintroduce "micros" as a
 // functional base — only format at the display boundary.
-export function cusdToWei(amount: number | string): bigint {
+export function USDMToWei(amount: number | string): bigint {
   const s = typeof amount === "number" ? amount.toFixed(18) : amount
-  return parseUnits(s, CUSD_DECIMALS)
+  return parseUnits(s, USDM_DECIMALS)
 }
 
-export function cusdWeiToHuman(wei: bigint | string | number | null | undefined): string {
+export function USDMWeiToHuman(wei: bigint | string | number | null | undefined): string {
   // Defensive at the display boundary: a missing/legacy amount must never crash
   // a server component render. Unparseable input formats as 0.00.
   if (wei === null || wei === undefined || wei === "") return "0.00"
   try {
     const v = typeof wei === "bigint" ? wei : BigInt(typeof wei === "number" ? Math.trunc(wei) : wei)
-    return Number(formatUnits(v, CUSD_DECIMALS)).toFixed(2)
+    return Number(formatUnits(v, USDM_DECIMALS)).toFixed(2)
   } catch {
     return "0.00"
   }

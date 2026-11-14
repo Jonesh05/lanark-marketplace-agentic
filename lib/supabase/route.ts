@@ -1,6 +1,14 @@
-import { createServerClient } from "@supabase/ssr"
+import { createServerClient, type CookieOptions } from "@supabase/ssr"
 import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
+
+function timeoutFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(2500)
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal
+  return fetch(input, { ...init, signal })
+}
 
 /**
  * Create a Supabase client for Route Handlers that properly handles
@@ -9,12 +17,15 @@ import { NextResponse } from "next/server"
  */
 export async function createRouteHandlerClient() {
   const cookieStore = await cookies()
-  const cookiesToSet: Array<{ name: string; value: string; options: any }> = []
+  const cookiesToSet: Array<{ name: string; value: string; options: CookieOptions }> = []
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      global: {
+        fetch: timeoutFetch,
+      },
       cookies: {
         getAll() {
           return cookieStore.getAll()
@@ -35,7 +46,7 @@ export async function createRouteHandlerClient() {
     },
   )
 
-  function createResponse(body: any, init?: ResponseInit) {
+  function createResponse<T>(body: T, init?: ResponseInit) {
     const response = NextResponse.json(body, init)
     // Attach any cookies that were set during auth operations
     for (const { name, value, options } of cookiesToSet) {

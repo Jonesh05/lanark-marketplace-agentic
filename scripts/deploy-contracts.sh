@@ -11,7 +11,7 @@
 #   - Sepolia testnet CELO: https://faucet.celo.org  (select "Celo Sepolia")
 #   - Mainnet CELO: buy/transfer real CELO to the deployer address
 #
-# On MAINNET, set LANARK_SETTLEMENT_TOKEN to canonical cUSD
+# On MAINNET, set LANARK_SETTLEMENT_TOKEN to canonical USDM
 #   0x765DE816845861e75A25fCA122bb6898B8B1282a
 # so the script does NOT deploy a mock token.
 #
@@ -44,7 +44,7 @@ if [ "$NETWORK" = "mainnet" ]; then
   RPC_URL="$(envval CELO_RPC_URL)"; [ -z "$RPC_URL" ] && RPC_URL="https://forno.celo.org"
   FORGE_RPC="celo"
   if [ -z "${LANARK_SETTLEMENT_TOKEN:-}" ]; then
-    echo "ERROR: on mainnet, set LANARK_SETTLEMENT_TOKEN to canonical cUSD" >&2
+    echo "ERROR: on mainnet, set LANARK_SETTLEMENT_TOKEN to canonical USDM" >&2
     echo "       0x765DE816845861e75A25fCA122bb6898B8B1282a" >&2
     exit 1
   fi

@@ -37,7 +37,7 @@ SELECT
   p.id, p.title, p.description, p.image_url, p.thumbnail_url,
   p.price_cents, p.currency, p.settle_token, p.stock,
   p.category, p.brand, p.rating, p.discount_percentage, p.tags,
-  p.price_cop, p.price_cusd, p.created_at,
+  p.price_cop, p.price_USDM, p.created_at,
   p.store_id, p.shopkeeper_id,
   s.name AS store_name, s.slug AS store_slug
 FROM products p

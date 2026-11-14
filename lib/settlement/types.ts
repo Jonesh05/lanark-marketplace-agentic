@@ -1,6 +1,6 @@
 // Settlement provider contract for LANARK.
 //
-// The functional money unit across the domain is on-chain cUSD wei (18
+// The functional money unit across the domain is on-chain USDM wei (18
 // decimals). The provider quotes, gates funds, and initiates settlement in
 // wei. No escrow contract is deployed yet, so the default provider is an
 // OFF-CHAIN stub that reads real balances but never reports a fake payment.
@@ -15,7 +15,7 @@ export interface SettlementQuote {
   amountWei: bigint
   feesWei: bigint
   expiresAt: number // unix seconds; quote is stale afterwards
-  currency: "cUSD"
+  currency: "USDM"
   chainId: number
 }
 

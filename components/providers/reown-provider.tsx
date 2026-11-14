@@ -40,14 +40,14 @@ function initializeAppKit() {
     })
     appKitInitialized = true
     // expose a window flag so client components can detect initialization
-    try { (window as any).__reownAppKitInitialized = true } catch {}
+    try { (window as unknown as { __reownAppKitInitialized?: boolean }).__reownAppKitInitialized = true } catch {}
   } catch (e) {
     // AppKit may throw if already initialized
     if (!(e instanceof Error && e.message.includes("already"))) {
       console.error("[ReownProvider] AppKit init error:", e)
     }
     appKitInitialized = true
-    try { (window as any).__reownAppKitInitialized = true } catch {}
+    try { (window as unknown as { __reownAppKitInitialized?: boolean }).__reownAppKitInitialized = true } catch {}
   }
 }
 

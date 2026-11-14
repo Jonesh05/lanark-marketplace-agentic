@@ -13,21 +13,21 @@
 |---|---|---|
 | `sql/2026_05_29_create_pef.sql` | L1–47 | Creates `purchase_execution_flash` table, indexes, and owner-scoped RLS policies. |
 | `sql/2026_05_30_create_orders.sql` | L1–60 | Creates `orders` table, unique offer index `orders_offer_uq`, and buyer/seller RLS policies. |
-| `sql/2026_05_31_money_wei.sql` | L1–32 | Adds `amount_cusd_wei numeric(78,0)` to `offers` and `orders`, and `unit_price_cusd_wei numeric(78,0)` to `purchase_execution_flash`; backfills from micro/human columns. |
+| `sql/2026_05_31_money_wei.sql` | L1–32 | Adds `amount_USDM_wei numeric(78,0)` to `offers` and `orders`, and `unit_price_USDM_wei numeric(78,0)` to `purchase_execution_flash`; backfills from micro/human columns. |
 | `sql/2026_06_18_add_phone.sql` | L1–23 | Alters `public.profiles` to add `phone text` (with E.164 constraint `profiles_phone_e164_chk`) and `phone_country text default 'CO'`. |
 | `sql/2026_06_18_auth_nonces.sql` | L1–27 | Creates `public.auth_nonces` table (RLS enabled, no policies = service-role only) and `public.purge_auth_nonces()` function. |
 | `sql/2026_06_18_checkout_fn.sql` | L1–111 | Adds `orders_buyer_insert` RLS policy and creates initial `checkout_cart(p_shipping_address text)` PL/pgSQL function. |
 | `sql/2026_06_18_commerce_model.sql` | L1–162 | Creates `stores`, `carts`, `cart_items`, `order_items`; alters `products` (`store_id`) and `orders` (multi-item extensions + `preinscribed`/`cancelled` status values); creates `reserve_stock(p_product_id uuid, p_qty integer)`. |
-| `sql/2026_06_18_micro_nullable.sql` | L1–17 | Drops `NOT NULL` on `offers.amount_cusd_micro` and `orders.amount_cusd_micro`; backfills nulls from `amount_cusd_wei / 10^12`. |
+| `sql/2026_06_18_micro_nullable.sql` | L1–17 | Drops `NOT NULL` on `offers.amount_USDM_micro` and `orders.amount_USDM_micro`; backfills nulls from `amount_USDM_wei / 10^12`. |
 | `sql/2026_06_18_tenant_separation.sql` | L1–61 | Backfills `stores` from `products.shopkeeper_id`, links `products.store_id`, and creates `security_invoker = true` views `public_catalog` and `my_store_products`. |
-| `sql/2026_06_19_backfill_prices.sql` | L1–238 | Backfills `0` wei prices in `cart_items`, `order_items`, and `orders`; updates `checkout_cart(p_shipping_address text)` to fall back to `products` pricing when `cart_items.unit_price_cusd_wei = 0`. |
+| `sql/2026_06_19_backfill_prices.sql` | L1–238 | Backfills `0` wei prices in `cart_items`, `order_items`, and `orders`; updates `checkout_cart(p_shipping_address text)` to fall back to `products` pricing when `cart_items.unit_price_USDM_wei = 0`. |
 | `sql/2026_06_19_favorites.sql` | L1–26 | Creates `favorites` table with `UNIQUE (user_id, product_id)` and owner-scoped RLS. |
 | `sql/2026_06_19_fk_product_embeds.sql` | L1–40 | Adds foreign keys `cart_items_product_id_fkey` and `order_items_product_id_fkey` referencing `public.products(id) ON DELETE CASCADE` and notifies PostgREST (`NOTIFY pgrst, 'reload schema'`). |
 | `sql/2026_06_19_identity_unique.sql` | L1–20 | Creates `UNIQUE INDEX profiles_primary_address_uidx ON public.profiles (lower(primary_address)) WHERE primary_address IS NOT NULL`. |
 | `sql/2026_06_19_onchain_settlement.sql` | L1–91 | Adds `escrow_address`, `deposit_tx_hash`, `release_tx_hash`, `settled_at` to `orders`; updates `orders_status_check` to include `'escrowed'`; creates `order_events` and `notifications` tables with RLS. |
 | `sql/2026_06_19_order_event_settlement_types.sql` | L1–26 | Replaces `order_events_event_type_check` constraint on `public.order_events` to allow 14 event types including `'escrow_created'`, `'deposit_submitted'`, `'deposited'`, `'settled'`. |
 | `sql/2026_06_19_order_fulfillment.sql` | L1–47 | Adds `fulfillment_status text not null default 'pending_review'` and `orders_fulfillment_status_check` constraint to `public.orders`, plus covering indexes. |
-| `sql/2026_06_20_checkout_cart_authoritative.sql` | L1–211 | Replaces `public.checkout_cart(p_shipping_address text)` to always derive wei authoritatively from `products.price_cusd` or `unit_price_cents`/`currency` (never trusting cached `cart_items.unit_price_cusd_wei`), raises `unpriced_product:<id>` if `<= 0`, and backfills unpaid orders. |
+| `sql/2026_06_20_checkout_cart_authoritative.sql` | L1–211 | Replaces `public.checkout_cart(p_shipping_address text)` to always derive wei authoritatively from `products.price_USDM` or `unit_price_cents`/`currency` (never trusting cached `cart_items.unit_price_USDM_wei`), raises `unpriced_product:<id>` if `<= 0`, and backfills unpaid orders. |
 | `sql/2026_06_20_delivery_address.sql` | L1–8 | Alters `public.profiles` to add `delivery_address text`. |
 | `sql/2026_10_14_auth_nonces_live.sql` | L1–16 | Creates partial index `auth_nonces_unused_expires_idx` and executes `REVOKE ALL ON TABLE public.auth_nonces FROM anon, authenticated`. |
 | `sql/disable_role_update.sql` | L1–32 | Adds `role_locked boolean DEFAULT true` to `public.profiles` and creates trigger `trg_profiles_prevent_role_update` calling `public.profiles_prevent_role_update()`. |
@@ -44,18 +44,18 @@
   - `client_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE` (L12)
   - `shopkeeper_id uuid NOT NULL` (L13)
   - `qty integer NOT NULL DEFAULT 1` (L14)
-  - `amount_cusd_micro bigint` — originally `NOT NULL` (L15), relaxed via `ALTER TABLE orders ALTER COLUMN amount_cusd_micro DROP NOT NULL` in `sql/2026_06_18_micro_nullable.sql:7`
+  - `amount_USDM_micro bigint` — originally `NOT NULL` (L15), relaxed via `ALTER TABLE orders ALTER COLUMN amount_USDM_micro DROP NOT NULL` in `sql/2026_06_18_micro_nullable.sql:7`
   - `tx_hash text` (L16)
   - `user_op_hash text` (L17)
   - `status text NOT NULL DEFAULT 'pending'` (L18)
   - `created_at timestamptz DEFAULT now()` (L28)
   - `confirmed_at timestamptz` (L29)
 - **Wei & Multi-Item Extensions**:
-  - `amount_cusd_wei numeric(78,0)` (`sql/2026_05_31_money_wei.sql:16`)
+  - `amount_USDM_wei numeric(78,0)` (`sql/2026_05_31_money_wei.sql:16`)
   - `source text NOT NULL DEFAULT 'offer' CHECK (source IN ('offer','direct','agent'))` (`sql/2026_06_18_commerce_model.sql:90-91`)
   - `store_id uuid REFERENCES stores(id) ON DELETE SET NULL` (`sql/2026_06_18_commerce_model.sql:92`)
-  - `total_cusd_wei numeric(78,0)` (`sql/2026_06_18_commerce_model.sql:93`)
-  - `shipping_cost_cusd_wei numeric(78,0)` (`sql/2026_06_18_commerce_model.sql:94`)
+  - `total_USDM_wei numeric(78,0)` (`sql/2026_06_18_commerce_model.sql:93`)
+  - `shipping_cost_USDM_wei numeric(78,0)` (`sql/2026_06_18_commerce_model.sql:94`)
   - `shipping_address text` (`sql/2026_06_18_commerce_model.sql:95`)
   - `delivery_address_hash text` (`sql/2026_06_18_commerce_model.sql:96`)
   - `purchase_ref text` (`sql/2026_06_18_commerce_model.sql:97`)
@@ -121,8 +121,8 @@
   - `quantity integer NOT NULL CHECK (quantity > 0)` (L120)
   - `unit_price_cents integer NOT NULL` (L121)
   - `currency text NOT NULL DEFAULT 'USD'` (L122)
-  - `unit_price_cusd_wei numeric(78,0) NOT NULL` (L123)
-  - `line_total_cusd_wei numeric(78,0) NOT NULL` (L124)
+  - `unit_price_USDM_wei numeric(78,0) NOT NULL` (L123)
+  - `line_total_USDM_wei numeric(78,0) NOT NULL` (L124)
   - `created_at timestamptz NOT NULL DEFAULT now()` (L125)
 - **RLS Policies** (`sql/2026_06_18_commerce_model.sql:130-140`):
   - `order_items_party_read` (L133–135): `FOR SELECT USING (order_id IN (SELECT id FROM orders WHERE client_id = auth.uid() OR shopkeeper_id = auth.uid()))`
@@ -150,10 +150,10 @@
   - `order_events_party_insert` (L57–59): `FOR INSERT WITH CHECK (order_id IN (SELECT id FROM orders WHERE client_id = auth.uid() OR shopkeeper_id = auth.uid()))`
 
 #### `offers`
-- Base DDL created outside the repo (noted in `sql/2026_05_31_money_wei.sql:9`); TypeScript interface in `lib/types.ts:82-91` (`id`, `product_id`, `client_id`, `qty`, `amount_cusd_wei`, `status: 'pending' | 'accepted' | 'rejected' | 'expired' | 'settled'`, `created_at`, `decided_at`).
+- Base DDL created outside the repo (noted in `sql/2026_05_31_money_wei.sql:9`); TypeScript interface in `lib/types.ts:82-91` (`id`, `product_id`, `client_id`, `qty`, `amount_USDM_wei`, `status: 'pending' | 'accepted' | 'rejected' | 'expired' | 'settled'`, `created_at`, `decided_at`).
 - **Migrations**:
-  - `sql/2026_05_31_money_wei.sql:10-13`: `ALTER TABLE offers ADD COLUMN IF NOT EXISTS amount_cusd_wei numeric(78,0);` and backfills `amount_cusd_wei = amount_cusd_micro::numeric * 1000000000000`.
-  - `sql/2026_06_18_micro_nullable.sql:6,11-13`: `ALTER TABLE offers ALTER COLUMN amount_cusd_micro DROP NOT NULL;` and backfills `amount_cusd_micro` from `amount_cusd_wei / 10^12`.
+  - `sql/2026_05_31_money_wei.sql:10-13`: `ALTER TABLE offers ADD COLUMN IF NOT EXISTS amount_USDM_wei numeric(78,0);` and backfills `amount_USDM_wei = amount_USDM_micro::numeric * 1000000000000`.
+  - `sql/2026_06_18_micro_nullable.sql:6,11-13`: `ALTER TABLE offers ALTER COLUMN amount_USDM_micro DROP NOT NULL;` and backfills `amount_USDM_micro` from `amount_USDM_wei / 10^12`.
 
 #### `purchase_execution_flash` (`pef`)
 - **Base DDL** (`sql/2026_05_29_create_pef.sql:4-22`):
@@ -161,7 +161,7 @@
   - `user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE` (L6, L20)
   - `product_id uuid NOT NULL` (L7)
   - `qty integer NOT NULL DEFAULT 1` (L8)
-  - `unit_price_cusd_micro bigint NOT NULL` (L9)
+  - `unit_price_USDM_micro bigint NOT NULL` (L9)
   - `address_hash text NOT NULL` (L10)
   - `intent_text text` (L11)
   - `status text NOT NULL DEFAULT 'pending'` (L12)
@@ -169,8 +169,8 @@
   - `metadata jsonb DEFAULT '{}'::jsonb` (L14)
   - `created_at timestamptz DEFAULT now()` (L15)
   - `updated_at timestamptz DEFAULT now()` (L16)
-  - `unit_price_cusd_wei numeric(78,0)` added in `sql/2026_05_31_money_wei.sql:23-24` (which notes the live table also had `unit_price_cusd`).
-  - *Schema vs Route note*: `app/api/pef/route.ts:60-95` queries/inserts columns `client_id`, `quantity`, `unit_price_cusd_wei`, `address_hash`, `intent_text`, `status`, `expires_at` on `purchase_execution_flash`, indicating the live Supabase table has `client_id`, `quantity`, and `expires_at` in addition to or instead of `user_id`/`qty` in `2026_05_29_create_pef.sql`.
+  - `unit_price_USDM_wei numeric(78,0)` added in `sql/2026_05_31_money_wei.sql:23-24` (which notes the live table also had `unit_price_USDM`).
+  - *Schema vs Route note*: `app/api/pef/route.ts:60-95` queries/inserts columns `client_id`, `quantity`, `unit_price_USDM_wei`, `address_hash`, `intent_text`, `status`, `expires_at` on `purchase_execution_flash`, indicating the live Supabase table has `client_id`, `quantity`, and `expires_at` in addition to or instead of `user_id`/`qty` in `2026_05_29_create_pef.sql`.
 - **Indexes & RLS** (`sql/2026_05_29_create_pef.sql:23-46`):
   - `pef_status_idx`, `pef_product_idx`, `pef_user_idx`, `pef_user_idem_uq UNIQUE ON (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL` (L23–30)
   - `pef_owner_select` (L37–38), `pef_owner_insert` (L41–42), `pef_owner_update` (L45–46): all scoped to `user_id = auth.uid()`.
@@ -182,7 +182,7 @@
   - `stores_owner_write` (L33): `FOR ALL USING (owner_id = auth.uid()) WITH CHECK (owner_id = auth.uid())`
 
 #### `products` & Views (`public_catalog`, `my_store_products`)
-- Base `products` table created outside the repo; columns referenced across SQL and `lib/types.ts:47-73`: `id`, `shopkeeper_id`, `store_id` (added in `sql/2026_06_18_commerce_model.sql:36`), `title`, `description`, `image_url`, `thumbnail_url`, `price_cents`, `currency`, `settle_token`, `stock`, `active`, `source` (`'native' | 'external'`), `external_id`, `category`, `brand`, `rating`, `discount_percentage`, `tags`, `price_cusd`, `price_cop`, `created_at`.
+- Base `products` table created outside the repo; columns referenced across SQL and `lib/types.ts:47-73`: `id`, `shopkeeper_id`, `store_id` (added in `sql/2026_06_18_commerce_model.sql:36`), `title`, `description`, `image_url`, `thumbnail_url`, `price_cents`, `currency`, `settle_token`, `stock`, `active`, `source` (`'native' | 'external'`), `external_id`, `category`, `brand`, `rating`, `discount_percentage`, `tags`, `price_USDM`, `price_cop`, `created_at`.
 - **`public_catalog` View** (`sql/2026_06_18_tenant_separation.sql:35-47`): `CREATE VIEW public_catalog WITH (security_invoker = true)` joining `products p LEFT JOIN stores s ON s.id = p.store_id WHERE p.active = true`; granted `SELECT` to `anon, authenticated`.
 - **`my_store_products` View** (`sql/2026_06_18_tenant_separation.sql:55-60`): `CREATE VIEW my_store_products WITH (security_invoker = true) AS SELECT p.* FROM products p WHERE p.shopkeeper_id = auth.uid()`; granted `SELECT` to `authenticated`.
 
@@ -190,7 +190,7 @@
 - **`carts` Columns**: `id uuid PK`, `user_id uuid NOT NULL`, `status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','ordered','abandoned'))`, `created_at`, `updated_at`.
   - Unique partial index: `carts_one_open_per_user ON carts (user_id) WHERE status = 'open'` (L51–52).
   - RLS policy `carts_owner` (L56): `FOR ALL USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid())`.
-- **`cart_items` Columns**: `id uuid PK`, `cart_id uuid NOT NULL REFERENCES carts(id) ON DELETE CASCADE`, `product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE`, `shopkeeper_id uuid`, `quantity integer NOT NULL DEFAULT 1 CHECK (quantity > 0)`, `unit_price_cents integer NOT NULL`, `currency text NOT NULL DEFAULT 'USD'`, `unit_price_cusd_wei numeric(78,0) NOT NULL`, `created_at`, `updated_at`, `UNIQUE (cart_id, product_id)`.
+- **`cart_items` Columns**: `id uuid PK`, `cart_id uuid NOT NULL REFERENCES carts(id) ON DELETE CASCADE`, `product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE`, `shopkeeper_id uuid`, `quantity integer NOT NULL DEFAULT 1 CHECK (quantity > 0)`, `unit_price_cents integer NOT NULL`, `currency text NOT NULL DEFAULT 'USD'`, `unit_price_USDM_wei numeric(78,0) NOT NULL`, `created_at`, `updated_at`, `UNIQUE (cart_id, product_id)`.
   - RLS policy `cart_items_owner` (L76–80): `FOR ALL USING (cart_id IN (SELECT id FROM carts WHERE user_id = auth.uid())) WITH CHECK (...)`.
 
 #### `favorites` (`sql/2026_06_19_favorites.sql:10-25`)
@@ -229,15 +229,15 @@
 
 1. **`public.checkout_cart(p_shipping_address text)`**
    - Defined in `sql/2026_06_18_checkout_fn.sql:14-110`, patched in `sql/2026_06_19_backfill_prices.sql:91-237`, and finalized in **`sql/2026_06_20_checkout_cart_authoritative.sql:16-166`**.
-   - **Signature**: `RETURNS TABLE(order_id uuid, shopkeeper_id uuid, total_cusd_wei numeric, purchase_ref text) LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public'`.
+   - **Signature**: `RETURNS TABLE(order_id uuid, shopkeeper_id uuid, total_USDM_wei numeric, purchase_ref text) LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public'`.
    - **Behavior** (`sql/2026_06_20_checkout_cart_authoritative.sql`):
      - Requires `auth.uid() IS NOT NULL` (`RAISE EXCEPTION 'not_authenticated'`, L35–37).
      - Locks open cart row (`SELECT id INTO v_cart_id FROM carts WHERE user_id = v_uid AND status = 'open' FOR UPDATE`, L39–48; raises `'empty_cart'` if none or no `cart_items`).
      - Groups `cart_items` by `shopkeeper_id` (one order per shopkeeper, L50–55).
      - Atomically decrements `products.stock = stock - v_item.quantity WHERE id = v_item.product_id AND active = true AND stock >= v_item.quantity`; raises `'insufficient_stock:%'` if `NOT FOUND` (L70–77).
-     - Computes `v_price_wei` authoritatively from `products.price_cusd * 10^18`, else `USD cents * 10^16`, else `COP cents * 10^18 / 400000` (L80–92); raises `'unpriced_product:%'` if `<= 0` (L94–96).
+     - Computes `v_price_wei` authoritatively from `products.price_USDM * 10^18`, else `USD cents * 10^16`, else `COP cents * 10^18 / 400000` (L80–92); raises `'unpriced_product:%'` if `<= 0` (L94–96).
      - Generates `purchase_ref` `'LNK-' || to_char(now(), 'YYMMDD') || '-' || upper(substr(md5(random()::text), 1, 6))` (L102–103).
-     - Inserts into `orders` with `source = 'direct'`, `status = 'preinscribed'`, `amount_cusd_wei = v_total`, `total_cusd_wei = v_total`, `shipping_address = p_shipping_address` (L105–111).
+     - Inserts into `orders` with `source = 'direct'`, `status = 'preinscribed'`, `amount_USDM_wei = v_total`, `total_USDM_wei = v_total`, `shipping_address = p_shipping_address` (L105–111).
      - Snapshots lines into `order_items` (L113–146) and logs `'created'` event into `order_events` (L148–154).
      - Marks cart `status = 'ordered'` (L163–164).
 2. **`public.reserve_stock(p_product_id uuid, p_qty integer)`** (`sql/2026_06_18_commerce_model.sql:148-161`):
@@ -258,8 +258,8 @@
 | `app/actions/orders.ts` | `confirmOrder(orderId: string)` | L18–91 | Buyer (`order.client_id === user.id`, L33) | Off-chain checkout balance gate (`settlement.quote` + `settlement.checkFunds` + `settlement.initiate`); updates `orders.status` from `'pending'` to `receipt.status` (`'awaiting_settlement'`). |
 | `app/actions/orders.ts` | `FulfillmentAction` (type) | L102–107 | — | `"accept" \| "prepare" \| "dispatch" \| "deliver" \| "reject"` |
 | `app/actions/orders.ts` | `advanceFulfillment(orderId, action)` | L124–215 | Seller (`order.shopkeeper_id === user.id`, L145) | Transitions `orders.fulfillment_status` along `FULFILLMENT_TRANSITIONS` (L109–122). On `"reject"`, also sets `orders.status = "cancelled"` (L158) and restores product stock (L172–198). |
-| `app/actions/offers.ts` | `placeOffer(formData: FormData)` | L24–81 | Authenticated buyer (`product.shopkeeper_id !== user.id`, L50) | Validates `PlaceOfferInput` (L9–13), enforces 90% listing floor (`amountWei >= floorWei * 90 / 100`, L60), inserts into `offers` with `status: "pending"` and `amount_cusd_wei` (L64–74). |
-| `app/actions/offers.ts` | `decideOffer(offerId, decision)` | L83–133 | Seller (`offer.products.shopkeeper_id === user.id`, L101) | Updates `offers.status` to `"accepted"` or `"rejected"` and sets `decided_at` (L105–108). When `"accepted"`, inserts an `orders` row with `status: "pending"` and `amount_cusd_wei: o.amount_cusd_wei` (L114–129; ignores `23505` duplicate). |
+| `app/actions/offers.ts` | `placeOffer(formData: FormData)` | L24–81 | Authenticated buyer (`product.shopkeeper_id !== user.id`, L50) | Validates `PlaceOfferInput` (L9–13), enforces 90% listing floor (`amountWei >= floorWei * 90 / 100`, L60), inserts into `offers` with `status: "pending"` and `amount_USDM_wei` (L64–74). |
+| `app/actions/offers.ts` | `decideOffer(offerId, decision)` | L83–133 | Seller (`offer.products.shopkeeper_id === user.id`, L101) | Updates `offers.status` to `"accepted"` or `"rejected"` and sets `decided_at` (L105–108). When `"accepted"`, inserts an `orders` row with `status: "pending"` and `amount_USDM_wei: o.amount_USDM_wei` (L114–129; ignores `23505` duplicate). |
 | `app/actions/checkout.ts` | `checkoutCart(shippingAddress: string)` | L17–66 | Authenticated buyer (L19–22) | Calls `supabase.rpc("checkout_cart", { p_shipping_address: address })` (L29–31), creating `'preinscribed'` order(s); best-effort saves `profiles.delivery_address = address` (L50–53). |
 | `app/actions/checkout.ts` | `authorizeOrder(orderId: string)` | L72–112 | Buyer (`order.client_id === user.id`, L86) | Moves `orders.status` from `'preinscribed'` to `'pending'` (L88–99) and logs `order_events` (`event_type: "created"`, `payload: { status: "authorized" }`, L103–108). |
 | `app/actions/settlement.ts` | `prepareSettlement(orderId: string)` | L58–173 | Buyer (`order.client_id === user.id`, L73) | For orders in `['pending', 'preinscribed', 'awaiting_settlement']` (L74): in on-chain mode (`isWorkerConfigured()`), deploys/fetches EIP-1167 escrow clone via `createEscrowForOrder` (L96–101), updates `orders` with `{ escrow_address: escrow, status: "awaiting_settlement" }` via `createAdminClient()` (L111–115), and logs `order_events` (`event_type: "escrow_created"`, `tx_hash: txHash`, L116–122). In off-chain mode (L145–168), checks balance via `settlement.checkFunds` and sets `status: "awaiting_settlement"`. |
@@ -318,7 +318,7 @@
 | File | Exported Symbol | Kind | Lines | Description |
 |---|---|---|---|---|
 | `lib/settlement/types.ts` | `SettlementStatus` | Type | L8–12 | `"awaiting_settlement" \| "submitted" \| "confirmed" \| "failed"` |
-| `lib/settlement/types.ts` | `SettlementQuote` | Interface | L14–20 | `{ amountWei: bigint; feesWei: bigint; expiresAt: number; currency: "cUSD"; chainId: number }` |
+| `lib/settlement/types.ts` | `SettlementQuote` | Interface | L14–20 | `{ amountWei: bigint; feesWei: bigint; expiresAt: number; currency: "USDM"; chainId: number }` |
 | `lib/settlement/types.ts` | `FundsCheck` | Interface | L22–26 | `{ sufficient: boolean; balanceWei: bigint; requiredWei: bigint }` |
 | `lib/settlement/types.ts` | `SettlementReceipt` | Interface | L28–33 | `{ status: SettlementStatus; ref: string; txHash?: \`0x${string}\`; confirmedAt?: number }` |
 | `lib/settlement/types.ts` | `SettlementProvider` | Interface | L35–46 | `{ quote(amountWei), checkFunds(address, requiredWei), initiate({ orderId, buyerAddress, amountWei }) }` |
@@ -371,18 +371,18 @@
 | `CELO_CHAIN_ID` | Const | L13 | `celo.id` (`42220`) |
 | `CELO_SEPOLIA_CHAIN_ID` | Const | L16 | `11142220` |
 | `celoSepolia` | Const | L17–28 | `defineChain({ id: 11142220, name: "Celo Sepolia", nativeCurrency: { name: "CELO", symbol: "CELO", decimals: 18 }, rpcUrls: { default: { http: ["https://forno.celo-sepolia.celo-testnet.org"] } }, blockExplorers: { default: { name: "Blockscout", url: "https://celo-sepolia.blockscout.com" } }, testnet: true })` |
-| `CUSD_ADDRESS` | Const | L31–32 | `"0x765DE816845861e75A25fCA122bb6898B8B1282a"` |
-| `CUSD_DECIMALS` | Const | L34 | `18` |
+| `USDM_ADDRESS` | Const | L31–32 | `"0x765DE816845861e75A25fCA122bb6898B8B1282a"` |
+| `USDM_DECIMALS` | Const | L34 | `18` |
 | `SETTLEMENT_SYMBOL` | Const | L41 | `"USDm"` |
-| `settlementToken()` | Function | L48–51 | Returns `getAddress(process.env.LANARK_SETTLEMENT_TOKEN)` if set, else `CUSD_ADDRESS`. |
+| `settlementToken()` | Function | L48–51 | Returns `getAddress(process.env.LANARK_SETTLEMENT_TOKEN)` if set, else `USDM_ADDRESS`. |
 | `settlementChainId()` | Function | L54–57 | Returns `Number(process.env.LANARK_CHAIN_ID)` if set, else `CELO_CHAIN_ID` (`42220`). |
 | `explorerBaseUrl()` | Function | L64–68 | `"https://celo-sepolia.blockscout.com"` when `settlementChainId() === 11142220`, else `"https://celoscan.io"`. |
 | `explorerTxUrl(txHash)` | Function | L71–73 | `${explorerBaseUrl()}/tx/${txHash}` |
 | `explorerAddressUrl(address)` | Function | L76–78 | `${explorerBaseUrl()}/address/${address}` |
 | `ERC20_ABI` | Const ABI | L89–127 | `balanceOf`, `allowance`, `transfer`, `approve`. |
 | `publicClient()` | Function | L129–134 | `createPublicClient({ chain: activeChain(), transport: http(activeRpcUrl()) })` where `activeRpcUrl()` (L80–87) uses `process.env.CELO_RPC_URL` or defaults to Forno Sepolia/Mainnet. |
-| `cusdToWei(amount)` | Function | L139–142 | Converts `number \| string` to `bigint` via `parseUnits(typeof amount === "number" ? amount.toFixed(18) : amount, 18)`. |
-| `cusdWeiToHuman(wei)` | Function | L144–154 | Defensive formatter: returns `"0.00"` on null/empty/invalid input, else `Number(formatUnits(v, 18)).toFixed(2)`. |
+| `USDMToWei(amount)` | Function | L139–142 | Converts `number \| string` to `bigint` via `parseUnits(typeof amount === "number" ? amount.toFixed(18) : amount, 18)`. |
+| `USDMWeiToHuman(wei)` | Function | L144–154 | Defensive formatter: returns `"0.00"` on null/empty/invalid input, else `Number(formatUnits(v, 18)).toFixed(2)`. |
 | `MICRO_TO_WEI` | Const | L160 | `BigInt("1000000000000")` ($10^{12}$) |
 | `microToWei(micro)` | Function | L161–164 | Multiplies `bigint \| number` by `MICRO_TO_WEI` ($10^{12}$). |
 
@@ -392,20 +392,20 @@
 |---|---|---|---|
 | `COP_PER_USD` | Const | L17–20 | `Number(process.env.NEXT_PUBLIC_COP_PER_USD)` if finite and `> 0`, else `4000`. |
 | `priceMajor(priceCents)` | Function | L23–25 | `(Number(priceCents) \|\| 0) / 100` |
-| `productCusd(priceCents, currency, priceCusd?)` | Function | L31–50 | Prefers explicit positive `priceCusd`; otherwise returns `priceMajor(priceCents) / (currency === "COP" ? COP_PER_USD : 1)`. |
-| `priceLabel(priceCents, currency, priceCusd?)` | Function | L53–62 | Formats `"${majorStr} ${currency} (~${cusd.toFixed(2)} USDm)"`. |
-| `productUnitPriceWei(priceCents, currency, priceCusd?)` | Function | L69–85 | Prefers explicit `priceCusd > 0` via `cusdToWei(raw)`; otherwise computes `human = productCusd(priceCents, currency, null)`, throws `"invalid_price..."` if `< 0` or non-finite, throws `"unpriced_product..."` if `=== 0`, and returns `cusdToWei(human)`. |
-| `productUnitPriceWeiStr(priceCents, currency, priceCusd?)` | Function | L87–93 | `productUnitPriceWei(priceCents, currency, priceCusd).toString()` |
+| `productUSDM(priceCents, currency, priceUSDM?)` | Function | L31–50 | Prefers explicit positive `priceUSDM`; otherwise returns `priceMajor(priceCents) / (currency === "COP" ? COP_PER_USD : 1)`. |
+| `priceLabel(priceCents, currency, priceUSDM?)` | Function | L53–62 | Formats `"${majorStr} ${currency} (~${USDM.toFixed(2)} USDm)"`. |
+| `productUnitPriceWei(priceCents, currency, priceUSDM?)` | Function | L69–85 | Prefers explicit `priceUSDM > 0` via `USDMToWei(raw)`; otherwise computes `human = productUSDM(priceCents, currency, null)`, throws `"invalid_price..."` if `< 0` or non-finite, throws `"unpriced_product..."` if `=== 0`, and returns `USDMToWei(human)`. |
+| `productUnitPriceWeiStr(priceCents, currency, priceUSDM?)` | Function | L87–93 | `productUnitPriceWei(priceCents, currency, priceUSDM).toString()` |
 
 ### 3. `lib/currency.ts` (Lines 1–71)
 
 | Exported Symbol | Kind | Lines | Value / Behavior |
 |---|---|---|---|
 | `OPERATIONAL_SYMBOL` | Const | L17 | `"COPm"` |
-| `cusdWeiToCop(wei)` | Function | L38–43 | `(Number(safeWei(wei)) / 10 ** 18) * COP_PER_USD` |
+| `USDMWeiToCop(wei)` | Function | L38–43 | `(Number(safeWei(wei)) / 10 ** 18) * COP_PER_USD` |
 | `formatCopm(wei)` | Function | L46–50 | `"COPm ${n.toLocaleString('es-CO', { maximumFractionDigits: 0 })}"` |
 | `copAmount(wei)` | Function | L53–57 | Bare `es-CO` integer string without symbol, e.g. `"12.000"`. |
-| `copToCusdWei(cop)` | Function | L63–70 | Converts peso amount `cop` to cUSD wei: `BigInt(Math.round((n / COP_PER_USD) * 10 ** 18))`. |
+| `copToUSDMWei(cop)` | Function | L63–70 | Converts peso amount `cop` to USDM wei: `BigInt(Math.round((n / COP_PER_USD) * 10 ** 18))`. |
 
 ### 4. `lib/format.ts` (Lines 1–29)
 
@@ -433,24 +433,24 @@
 
 | Tool Name | Lines | Input Schema (Zod) | Role Check | Sanitization & Spend / Cap Validations |
 |---|---|---|---|---|
-| `searchProducts` | L73–150 | `{ query: z.string().nullable(), maxPrice: z.number().nullable(), category: z.string().nullable(), brand: z.string().nullable(), limit: z.number().int().min(1).max(20).default(8) }` (L76–82) | Any | **PostgREST injection sanitization (L102)**: strips all non-letter/number/space/hyphen/underscore chars via `query.replace(/[^\p{L}\p{N}\s\-_]/gu, " ").replace(/\s+/g, " ").trim()` before interpolating into `.or('title.ilike.%${t}%,description.ilike.%${t}%,tags.cs.{${t}}')`. Returns human `price`, `priceCusd`, `priceLabel` (never raw `price_cents`, L129–147). |
+| `searchProducts` | L73–150 | `{ query: z.string().nullable(), maxPrice: z.number().nullable(), category: z.string().nullable(), brand: z.string().nullable(), limit: z.number().int().min(1).max(20).default(8) }` (L76–82) | Any | **PostgREST injection sanitization (L102)**: strips all non-letter/number/space/hyphen/underscore chars via `query.replace(/[^\p{L}\p{N}\s\-_]/gu, " ").replace(/\s+/g, " ").trim()` before interpolating into `.or('title.ilike.%${t}%,description.ilike.%${t}%,tags.cs.{${t}}')`. Returns human `price`, `priceUSDM`, `priceLabel` (never raw `price_cents`, L129–147). |
 | `listCategories` | L152–184 | `{ limit: z.number().int().min(1).max(50).default(20) }` (L155–157) | Any | Reads active products' categories and aggregates counts in memory. |
 | `listMyInventory` | L186–224 | `{ activeOnly: z.boolean().default(true), limit: z.number().int().min(1).max(50).default(20) }` (L189–192) | `deps.role !== "shopkeeper"` rejected (L194–202); scoped to `.eq("shopkeeper_id", deps.userId)` (L206). | Max 50 items. |
 | `updateProduct` | L226–333 | `{ productId: z.string().uuid(), title: z.string().min(2).max(200).nullable(), description: z.string().max(2000).nullable(), priceCents: z.number().int().positive().nullable(), currency: z.enum(["USD", "COP"]).nullable(), stock: z.number().int().min(0).nullable(), active: z.boolean().nullable(), imageUrl: z.string().url().nullable(), category: z.string().nullable(), brand: z.string().nullable() }` (L229–240) | `deps.role !== "shopkeeper"` rejected (L242–245); ownership verified via `existing.shopkeeper_id !== deps.userId` (L256–259). | Logs diff to `audit_log` with `actor_type: "agent"` (L314–323). |
-| `createProduct` | L335–394 | `{ title: z.string().min(2).max(200), description: z.string().max(2000).nullable(), priceCents: z.number().int().positive(), currency: z.enum(["USD", "COP"]).default("USD"), stock: z.number().int().min(0).default(1), imageUrl: z.string().url().nullable(), category: z.string().nullable(), brand: z.string().nullable(), settleToken: z.enum(["cUSD"]).default("cUSD") }` (L338–348) | `deps.role !== "shopkeeper"` rejected (L350–353). | Sets `shopkeeper_id: deps.userId`, `source: "native"`, logs to `audit_log` (L377–385). |
+| `createProduct` | L335–394 | `{ title: z.string().min(2).max(200), description: z.string().max(2000).nullable(), priceCents: z.number().int().positive(), currency: z.enum(["USD", "COP"]).default("USD"), stock: z.number().int().min(0).default(1), imageUrl: z.string().url().nullable(), category: z.string().nullable(), brand: z.string().nullable(), settleToken: z.enum(["USDM"]).default("USDM") }` (L338–348) | `deps.role !== "shopkeeper"` rejected (L350–353). | Sets `shopkeeper_id: deps.userId`, `source: "native"`, logs to `audit_log` (L377–385). |
 | `deleteProduct` | L396–453 | `{ productId: z.string().uuid(), hardDelete: z.boolean().default(false) }` (L399–402) | `deps.role !== "shopkeeper"` rejected (L404–407); ownership verified via `existing.shopkeeper_id !== deps.userId` (L418–421). | Default soft-delete (`active: false`), optional hard delete; logs to `audit_log` (L436–444). |
 | `getMyOrders` | L455–482 | `{ status: z.enum(["pending", "submitted", "confirmed", "failed", "any"]).default("any"), limit: z.number().int().min(1).max(20).default(10) }` (L457–460) | Scoped by `deps.role === "shopkeeper" ? "shopkeeper_id" : "client_id"` (L462, L466). | *Note*: `status` enum filter (L458) omits `"preinscribed"`, `"awaiting_settlement"`, `"escrowed"`, `"settled"`, `"cancelled"`, `"disputed"` except via `"any"`. |
 | `getMyOffers` | L484–514 | `{ status: z.enum(["pending", "accepted", "rejected", "expired", "settled", "any"]).default("any"), limit: z.number().int().min(1).max(20).default(10) }` (L486–489) | Scoped to `products.shopkeeper_id = deps.userId` for shopkeepers or `client_id = deps.userId` for clients (L496–500). | Max 20 items. |
-| `placeOffer` | L516–635 | `{ productId: z.string().uuid(), qty: z.number().int().min(1).max(100), amountCusd: z.number().positive() }` (L519–523) | `deps.role !== "client"` rejected (L531–540); blocks self-offer (`prod.shopkeeper_id === deps.userId`, L556–558). | **Spend / Price Band Validation (L569–599)**: validates `prod.stock >= qty` (L559), `qty <= 100`, and enforces a strict negotiation band of **82% to 100%** of the unit list price (`floorWei = (listWei * 82n) / 100n`; rejects `amountWei > listWei` and `amountWei < floorWei`). *Note*: compares `amountWei` against unit `listWei` rather than `listWei * qty`. |
+| `placeOffer` | L516–635 | `{ productId: z.string().uuid(), qty: z.number().int().min(1).max(100), amountUSDM: z.number().positive() }` (L519–523) | `deps.role !== "client"` rejected (L531–540); blocks self-offer (`prod.shopkeeper_id === deps.userId`, L556–558). | **Spend / Price Band Validation (L569–599)**: validates `prod.stock >= qty` (L559), `qty <= 100`, and enforces a strict negotiation band of **82% to 100%** of the unit list price (`floorWei = (listWei * 82n) / 100n`; rejects `amountWei > listWei` and `amountWei < floorWei`). *Note*: compares `amountWei` against unit `listWei` rather than `listWei * qty`. |
 | `decideOffer` | L637–721 | `{ offerId: z.string().uuid(), decision: z.enum(["accepted", "rejected"]) }` (L639–642) | `deps.role !== "shopkeeper"` rejected (L650–659); verifies `o.products.shopkeeper_id === deps.userId` (L665–674). | On `"accepted"`, inserts `orders` row with `status: "pending"`, ignoring `23505` (L691–712). |
 | `openDispute` | L723–779 | `{ orderId: z.string().uuid(), reason: z.string().min(8).max(500) }` (L725–728) | Verifies `order.client_id === deps.userId \|\| order.shopkeeper_id === deps.userId` (L742–755). | Inserts into `disputes` with `status: "agent_review"` (L756–760). |
 | `setReminder` | L781–810 | `{ kind: z.string().min(2).max(64), dueAt: z.string(), note: z.string().nullable() }` (L783–787) | Scoped to `user_id: deps.userId` (L792). | Inserts into `reminders`. |
 | `getReputation` | L812–833 | `{ subjectId: z.string().uuid().nullable() }` (L814–816) | Any (defaults to `deps.userId`, L818). | Reads `reputation_score`. |
-| `getCusdBalance` | L835–893 | `{ address: z.string().nullable() }` (L838–840) | Any (defaults to user's `profiles.primary_address`, L842–850). | Reads ERC-20 `balanceOf` on `CUSD_ADDRESS` (L862–867). *Bug/Discrepancy*: hardcodes `CUSD_ADDRESS` instead of calling `settlementToken()`, so on Celo Sepolia testnet it queries the mainnet cUSD address against the Sepolia RPC. |
+| `getUSDMBalance` | L835–893 | `{ address: z.string().nullable() }` (L838–840) | Any (defaults to user's `profiles.primary_address`, L842–850). | Reads ERC-20 `balanceOf` on `USDM_ADDRESS` (L862–867). *Bug/Discrepancy*: hardcodes `USDM_ADDRESS` instead of calling `settlementToken()`, so on Celo Sepolia testnet it queries the mainnet USDM address against the Sepolia RPC. |
 | `addToCart` | L895–962 | `{ productId: z.string().uuid(), quantity: z.number().int().min(1).max(100000).default(1) }` (L898–901) | `deps.role !== "client"` rejected (L903–906). | Validates `prod.active` and `prod.stock >= quantity` (L913–914), snapshots `unitWei = productUnitPriceWeiStr(...)` (rejects `"0"`, L930–937), caps cumulative quantity at `prod.stock` (L942). |
-| `viewCart` | L964–986 | `{}` (L966) | `deps.role !== "client"` rejected (L968). | Computes `totalWei` across `cart_items` and formats via `cusdWeiToHuman(totalWei)`. |
+| `viewCart` | L964–986 | `{}` (L966) | `deps.role !== "client"` rejected (L968). | Computes `totalWei` across `cart_items` and formats via `USDMWeiToHuman(totalWei)`. |
 | `checkoutCart` | L988–1016 | `{ shippingAddress: z.string().min(4).max(500) }` (L991–993) | `deps.role !== "client"` rejected (L995). | Calls `deps.supabase.rpc("checkout_cart", { p_shipping_address: shippingAddress })` (L997), creating `'preinscribed'` order(s). No per-order or daily spend cap is enforced here. |
-| `authorizeOrder` | L1018–1061 | `{ orderId: z.string().uuid() }` (L1021) | `deps.role !== "client"` rejected (L1023); verifies `order.client_id === deps.userId` (L1026) and `order.status === "preinscribed"` (L1027). | **On-Chain Funds Gate (L1031–1054)**: reads ERC-20 `balanceOf` for `profiles.primary_address` (using `CUSD_ADDRESS` at L1039; RPC errors caught and ignored at L1050–1052) and rejects if `haveWei < needWei` (L1041–1049). Updates `orders.status` to `"pending"` (L1055). |
+| `authorizeOrder` | L1018–1061 | `{ orderId: z.string().uuid() }` (L1021) | `deps.role !== "client"` rejected (L1023); verifies `order.client_id === deps.userId` (L1026) and `order.status === "preinscribed"` (L1027). | **On-Chain Funds Gate (L1031–1054)**: reads ERC-20 `balanceOf` for `profiles.primary_address` (using `USDM_ADDRESS` at L1039; RPC errors caught and ignored at L1050–1052) and rejects if `haveWei < needWei` (L1041–1049). Updates `orders.status` to `"pending"` (L1055). |
 | `confirmOrder` | L1063–1080 | `{ orderId: z.string().uuid() }` (L1066) | `deps.role !== "client"` rejected (L1068); verifies `order.client_id === deps.userId` (L1071) and `order.status` in `["pending", "preinscribed"]` (L1072). | Updates `orders.status` to `"awaiting_settlement"` (L1074) without performing an on-chain balance check or deploying an escrow clone. |
 
 *(Total: **19 tools** returned by `buildTools` in `lib/agent/tools.ts`.)*

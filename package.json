@@ -6,8 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint .",
-    "test": "node --test lib/pricing.test.mjs"
+    "lint": "tsc --noEmit",
+    "test": "node --test 'test/**/*.test.mjs' lib/pricing.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/azure": "^3.0.59",

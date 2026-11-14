@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS orders (
   client_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   shopkeeper_id uuid NOT NULL,
   qty integer NOT NULL DEFAULT 1,
-  amount_cusd_micro bigint NOT NULL,
+  amount_USDM_micro bigint NOT NULL,
   tx_hash text,
   user_op_hash text,
   status text NOT NULL DEFAULT 'pending'
