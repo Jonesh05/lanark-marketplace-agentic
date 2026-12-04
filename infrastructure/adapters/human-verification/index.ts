@@ -34,11 +34,23 @@ function cookieSecret(): string {
   const vaultKey = process.env.LANARK_VAULT_ENCRYPTION_KEY?.trim()
   if (vaultKey) return deriveDomainSecret(vaultKey, "lanark:human-gate:cookie:v1")
 
+  const authSecret =
+    process.env.NEXTAUTH_SECRET?.trim() ||
+    process.env.AUTH_SECRET?.trim()
+  if (authSecret) return deriveDomainSecret(authSecret, "lanark:human-gate:cookie:v1")
+
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+  if (serviceRoleKey) {
+    return deriveDomainSecret(serviceRoleKey, "lanark:human-gate:cookie:v1")
+  }
+
   if (
     process.env.NODE_ENV === "production" &&
     process.env.NEXT_PHASE !== "phase-production-build"
   ) {
-    throw new Error("[human-verification] HUMAN_CHALLENGE_SECRET or VAULT_SERVER_SECRET required in production")
+    console.warn(
+      "[human-verification] Using ephemeral runtime secret: configure HUMAN_CHALLENGE_SECRET in production for cross-instance stateless PoW verification.",
+    )
   }
   return EPHEMERAL_RUNTIME_SECRET
 }

@@ -196,4 +196,44 @@ describe("HumanGate signed cookie constant-time verification", () => {
       else process.env.HUMAN_CHALLENGE_SECRET = prevKey
     }
   })
+
+  it("derives a stateless domain-separated secret in production when HUMAN_CHALLENGE_SECRET is unset", () => {
+    const prevEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      HUMAN_CHALLENGE_SECRET: process.env.HUMAN_CHALLENGE_SECRET,
+      VAULT_SERVER_SECRET: process.env.VAULT_SERVER_SECRET,
+      LANARK_VAULT_ENCRYPTION_KEY: process.env.LANARK_VAULT_ENCRYPTION_KEY,
+      NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET,
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    }
+
+    try {
+      process.env.NODE_ENV = "production"
+      delete process.env.HUMAN_CHALLENGE_SECRET
+      delete process.env.VAULT_SERVER_SECRET
+      delete process.env.LANARK_VAULT_ENCRYPTION_KEY
+      delete process.env.NEXTAUTH_SECRET
+      delete process.env.AUTH_SECRET
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "prod-supabase-service-role-fallback-key"
+
+      const adapter = new ColombianHumanVerificationAdapter()
+      const challenge = adapter.issuePowChallenge(2)
+      assert.ok(challenge.signature.length === 64)
+
+      const solution = solvePowForTest(challenge)
+      assert.equal(
+        adapter.verifyPowChallenge({ ...challenge, solution }),
+        true,
+      )
+
+      const cookie = signHumanGateCookie("prod-fallback-nonce", Date.now() + 60_000)
+      assert.equal(isHumanGateCookieValid(cookie), true)
+    } finally {
+      for (const [key, val] of Object.entries(prevEnv)) {
+        if (val === undefined) delete process.env[key]
+        else process.env[key] = val
+      }
+    }
+  })
 })
