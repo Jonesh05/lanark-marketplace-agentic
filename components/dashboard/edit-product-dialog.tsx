@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -36,15 +37,19 @@ export function EditProductDialog({ product }: { product: Product }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <button
-          className="flex h-7 w-7 items-center justify-center rounded border border-border/60 bg-card/40 text-muted-foreground transition hover:bg-accent/10 hover:text-accent"
-          title="Edit product"
+          className="flex h-11 w-11 items-center justify-center rounded border border-border/60 bg-card/40 text-muted-foreground transition hover:bg-accent/10 hover:text-accent"
+          title="Editar producto"
+          aria-label={`Editar ${product.title}`}
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-serif text-2xl">Edit listing</DialogTitle>
+          <DialogTitle className="font-serif text-2xl">Editar producto</DialogTitle>
+          <DialogDescription>
+            Actualiza el precio, las unidades o la información que verán tus compradores.
+          </DialogDescription>
         </DialogHeader>
         <form
           action={(fd) => {
@@ -52,7 +57,7 @@ export function EditProductDialog({ product }: { product: Product }) {
               const res = await updateProduct(fd)
               if (!res.ok) toast.error(res.error)
               else {
-                toast.success("Listing updated.")
+                toast.success("Producto actualizado.")
                 setOpen(false)
               }
             })
@@ -60,17 +65,18 @@ export function EditProductDialog({ product }: { product: Product }) {
           className="flex flex-col gap-4"
         >
           <input type="hidden" name="id" value={product.id} />
+          <input type="hidden" name="active_present" value="1" />
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="title" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-              Title
+              Nombre del producto
             </Label>
             <Input id="title" name="title" defaultValue={product.title} maxLength={120} />
           </div>
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="description" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-              Description
+              Descripción
             </Label>
             <Textarea
               id="description"
@@ -83,7 +89,7 @@ export function EditProductDialog({ product }: { product: Product }) {
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="image_url" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-              Image URL
+              Enlace a la fotografía
             </Label>
             <Input
               id="image_url"
@@ -97,7 +103,7 @@ export function EditProductDialog({ product }: { product: Product }) {
           <div className="grid grid-cols-3 gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="price" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Price
+                Precio
               </Label>
               <Input
                 id="price"
@@ -109,7 +115,7 @@ export function EditProductDialog({ product }: { product: Product }) {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="currency" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Currency
+                Moneda
               </Label>
               <Select name="currency" defaultValue={product.currency ?? "COP"}>
                 <SelectTrigger id="currency" className="font-mono">
@@ -123,7 +129,7 @@ export function EditProductDialog({ product }: { product: Product }) {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="stock" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Stock
+                Unidades
               </Label>
               <Input
                 id="stock"
@@ -138,16 +144,16 @@ export function EditProductDialog({ product }: { product: Product }) {
 
           <div className="flex items-center justify-between rounded-lg border border-border/60 bg-card/40 px-4 py-3">
             <div className="flex flex-col gap-0.5">
-              <span className="text-sm">Active listing</span>
+              <span className="text-sm">Producto publicado</span>
               <span className="text-[11px] text-muted-foreground">
-                {product.active ? "Visible in marketplace" : "Hidden from buyers"}
+                Visible para compradores al activar esta opción.
               </span>
             </div>
-            <Switch name="active" defaultChecked={product.active} />
+            <Switch name="active" aria-label="Publicar producto" defaultChecked={product.active} />
           </div>
 
           <Button type="submit" disabled={pending} className="h-11">
-            {pending ? "Saving…" : "Save changes"}
+            {pending ? "Guardando…" : "Guardar cambios"}
           </Button>
         </form>
       </DialogContent>

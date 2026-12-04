@@ -4,6 +4,9 @@ import { z } from "zod"
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
+import { createAdminClient } from "@/lib/supabase/admin"
+import { ColombianNit } from "@/domain/value-objects/colombian-nit"
+import { encryptNitRecord } from "@/infrastructure/adapters/merchant-kyc"
 
 const ProfileInput = z.object({
   role: z.enum(["client", "shopkeeper"]),
@@ -100,10 +103,24 @@ function slugify(input: string): string {
   )
 }
 
+function sanitizeStoreForAudit(
+  row: Record<string, unknown> | null | undefined,
+  taxIdMasked?: string | null,
+): Record<string, unknown> | null {
+  if (!row) return null
+  const { tax_id: _omittedTaxId, ...rest } = row
+  return taxIdMasked ? { ...rest, tax_id_masked: taxIdMasked } : rest
+}
+
 /**
  * Create or rename the shopkeeper's store (the renameable business identifier
  * shown to clients as the brand). Role-locked: only a shopkeeper owns a store.
  * One store per owner; slug is unique and derived from the brand name.
+ *
+ * Ley 1581 compliance: plaintext NIT/tax_id is NEVER written to public.stores
+ * or audit_log. When provided, it is validated via DIAN Modulo-11, encrypted
+ * with AES-256-GCM + salted hash in store_kyc_records, and only tax_id_masked
+ * is recorded in audit_log.
  */
 export async function updateStore(input: z.infer<typeof StoreInput>) {
   const supabase = await createClient()
@@ -128,7 +145,16 @@ export async function updateStore(input: z.infer<typeof StoreInput>) {
   }
 
   const name = parsed.data.name.trim()
-  const taxId = parsed.data.taxId?.trim() || null
+  const rawTaxId = parsed.data.taxId?.trim() || null
+
+  let encryptedNit: ReturnType<typeof encryptNitRecord> | null = null
+  if (rawTaxId) {
+    const parsedNit = ColombianNit.safeParse(rawTaxId)
+    if (!parsedNit.ok) {
+      return { ok: false as const, error: parsedNit.error }
+    }
+    encryptedNit = encryptNitRecord(parsedNit.value.formatted)
+  }
 
   const { data: existing } = await supabase
     .from("stores")
@@ -137,13 +163,57 @@ export async function updateStore(input: z.infer<typeof StoreInput>) {
     .maybeSingle()
 
   if (existing) {
+    const nowIso = new Date().toISOString()
+
+    if (encryptedNit) {
+      const admin = createAdminClient()
+      const { data: conflict } = await admin
+        .from("store_kyc_records")
+        .select("store_id")
+        .eq("tax_id_hash", encryptedNit.hash)
+        .maybeSingle()
+
+      if (conflict && conflict.store_id !== existing.id) {
+        return {
+          ok: false as const,
+          error: "Este NIT ya se encuentra registrado en otro comercio.",
+        }
+      }
+
+      const { error: kycErr } = await admin.from("store_kyc_records").upsert(
+        {
+          store_id: existing.id,
+          owner_id: user.id,
+          tax_id_encrypted: encryptedNit.taxIdEncrypted,
+          tax_id_iv: encryptedNit.taxIdIv,
+          tax_id_auth_tag: encryptedNit.taxIdAuthTag,
+          tax_id_salt: encryptedNit.taxIdSalt,
+          tax_id_hash: encryptedNit.hash,
+          tax_id_masked: encryptedNit.masked,
+          kyc_provider: "lanark_internal",
+          updated_at: nowIso,
+        },
+        { onConflict: "store_id" },
+      )
+      if (kycErr) {
+        return { ok: false as const, error: "No se pudo guardar el NIT de forma segura." }
+      }
+    }
+
     const { data: updated, error } = await supabase
       .from("stores")
-      .update({ name, tax_id: taxId, updated_at: new Date().toISOString() })
+      .update({ name, tax_id: null, updated_at: nowIso })
       .eq("id", existing.id)
       .select("*")
       .single()
     if (error) return { ok: false as const, error: error.message }
+
+    const auditChanges: Record<string, { from: unknown; to: unknown }> = {
+      name: { from: existing.name, to: name },
+    }
+    if (encryptedNit) {
+      auditChanges.tax_id_masked = { from: null, to: encryptedNit.masked }
+    }
 
     await supabase.from("audit_log").insert({
       entity_type: "store",
@@ -151,15 +221,35 @@ export async function updateStore(input: z.infer<typeof StoreInput>) {
       action: "update",
       actor_id: user.id,
       actor_type: "user",
-      changes: { name: { from: existing.name, to: name } },
-      old_values: existing,
-      new_values: updated,
+      changes: auditChanges,
+      old_values: sanitizeStoreForAudit(existing as Record<string, unknown>),
+      new_values: sanitizeStoreForAudit(
+        updated as Record<string, unknown>,
+        encryptedNit?.masked ?? null,
+      ),
     })
 
     revalidatePath("/profile")
     revalidatePath("/dashboard")
     revalidatePath("/")
     return { ok: true as const }
+  }
+
+  // New store: check NIT hash uniqueness before creating store row.
+  if (encryptedNit) {
+    const admin = createAdminClient()
+    const { data: conflict } = await admin
+      .from("store_kyc_records")
+      .select("store_id")
+      .eq("tax_id_hash", encryptedNit.hash)
+      .maybeSingle()
+
+    if (conflict) {
+      return {
+        ok: false as const,
+        error: "Este NIT ya se encuentra registrado en otro comercio.",
+      }
+    }
   }
 
   // New store: derive a slug and guard against the UNIQUE(slug) constraint.
@@ -169,7 +259,7 @@ export async function updateStore(input: z.infer<typeof StoreInput>) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { data, error } = await supabase
       .from("stores")
-      .insert({ owner_id: user.id, name, slug, tax_id: taxId, active: true })
+      .insert({ owner_id: user.id, name, slug, tax_id: null, active: true })
       .select("*")
       .single()
     if (!error) {
@@ -187,6 +277,29 @@ export async function updateStore(input: z.infer<typeof StoreInput>) {
     return { ok: false as const, error: "No se pudo crear la tienda. Intenta con otro nombre." }
   }
 
+  if (encryptedNit) {
+    const admin = createAdminClient()
+    const nowIso = new Date().toISOString()
+    const { error: kycErr } = await admin.from("store_kyc_records").upsert(
+      {
+        store_id: created.id as string,
+        owner_id: user.id,
+        tax_id_encrypted: encryptedNit.taxIdEncrypted,
+        tax_id_iv: encryptedNit.taxIdIv,
+        tax_id_auth_tag: encryptedNit.taxIdAuthTag,
+        tax_id_salt: encryptedNit.taxIdSalt,
+        tax_id_hash: encryptedNit.hash,
+        tax_id_masked: encryptedNit.masked,
+        kyc_provider: "lanark_internal",
+        updated_at: nowIso,
+      },
+      { onConflict: "store_id" },
+    )
+    if (kycErr) {
+      return { ok: false as const, error: "No se pudo guardar el NIT de forma segura." }
+    }
+  }
+
   // Link this owner's existing products that have no store yet.
   await supabase
     .from("products")
@@ -194,14 +307,21 @@ export async function updateStore(input: z.infer<typeof StoreInput>) {
     .eq("shopkeeper_id", user.id)
     .is("store_id", null)
 
+  const createChanges: Record<string, { from: unknown; to: unknown }> = {
+    name: { from: null, to: name },
+  }
+  if (encryptedNit) {
+    createChanges.tax_id_masked = { from: null, to: encryptedNit.masked }
+  }
+
   await supabase.from("audit_log").insert({
     entity_type: "store",
     entity_id: created.id as string,
     action: "create",
     actor_id: user.id,
     actor_type: "user",
-    changes: { name: { from: null, to: name } },
-    new_values: created,
+    changes: createChanges,
+    new_values: sanitizeStoreForAudit(created, encryptedNit?.masked ?? null),
   })
 
   revalidatePath("/profile")

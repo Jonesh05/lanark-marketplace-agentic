@@ -4,15 +4,58 @@ import { z } from "zod"
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
+import { parseCopPrice } from "@/lib/catalog-import/price"
+import { productUnitPriceWei } from "@/lib/pricing"
+import { USDM_DECIMALS } from "@/lib/celo"
+import { formatUnits } from "viem"
+
+// zod's own messages are English; the merchant gets one plain sentence per field.
+const FIELD_ERRORS: Record<string, string> = {
+  id: "No encontramos ese producto.",
+  title: "El nombre debe tener entre 2 y 120 caracteres.",
+  description: "La descripción puede tener máximo 800 caracteres.",
+  image_url: "El enlace de la imagen no es válido. Debe empezar por https://",
+  price: "Escribe el precio.",
+  stock: "El stock debe ser un número entero, de 0 en adelante.",
+  currency: "La moneda debe ser COP o USD.",
+}
+
+function inputError(error: z.ZodError): string {
+  return FIELD_ERRORS[String(error.issues[0]?.path[0])] ?? "Revisa los datos del producto."
+}
+
+type ListingPrice = { ok: true; cents: number } | { ok: false; message: string }
+
+/**
+ * Price text typed by the merchant -> integer cents. COP goes through the
+ * shared es-CO parser ("12.500" is twelve thousand five hundred pesos);
+ * other currencies keep the plain decimal format (12.50).
+ */
+function parseListingPrice(raw: string, currency: string): ListingPrice {
+  if (currency === "COP") {
+    // The edit form prints whole pesos as "12500.00"; read that as no centavos.
+    const result = parseCopPrice(raw.replace(/^(\d+)\.00$/, "$1"))
+    return result.ok
+      ? { ok: true, cents: result.priceCents }
+      : { ok: false, message: result.message }
+  }
+  const match = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(raw)
+  if (!match) {
+    return { ok: false, message: "Escribe el precio solo con números, por ejemplo 12.50." }
+  }
+  const cents = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"))
+  if (cents <= 0) return { ok: false, message: "El precio no puede ser cero." }
+  return { ok: true, cents }
+}
 
 const ProductInput = z.object({
   title: z.string().min(2).max(120),
   description: z.string().max(800).optional(),
   image_url: z.string().url().optional().or(z.literal("")),
-  // accepted as a decimal string in COP (e.g. "120000.00"); converted to cents
-  price: z.string().regex(/^\d+(\.\d{1,2})?$/, "Use a number like 120000 or 120000.50"),
+  // typed by the merchant in the listing currency; parseListingPrice turns it into cents
+  price: z.string().trim().min(1).max(40),
   stock: z.coerce.number().int().min(0),
-  currency: z.string().default("COP"),
+  currency: z.enum(["COP", "USD"]).default("COP"),
 })
 
 export async function createProduct(formData: FormData) {
@@ -31,7 +74,7 @@ export async function createProduct(formData: FormData) {
     currency: formData.get("currency") ?? "COP",
   })
   if (!parsed.success) {
-    return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Invalid input" }
+    return { ok: false as const, error: inputError(parsed.error) }
   }
 
   // Ensure shopkeeper role
@@ -50,19 +93,42 @@ export async function createProduct(formData: FormData) {
     }
   }
 
-  const cents = Math.round(parseFloat(parsed.data.price) * 100)
+  const price = parseListingPrice(parsed.data.price, parsed.data.currency)
+  if (!price.ok) return { ok: false as const, error: price.message }
+  const cents = price.cents
+  const { data: stores, error: storeError } = await supabase
+    .from("stores")
+    .select("id, owner_id")
+    .eq("owner_id", user.id)
+    .order("created_at", { ascending: true })
+    .limit(1)
+  if (storeError) {
+    return { ok: false as const, error: "No pudimos verificar tu tienda. Inténtalo otra vez. No se guardó el producto." }
+  }
+  const store = stores?.[0]
+  if (!store?.id) {
+    return { ok: false as const, error: "Primero crea tu tienda desde tu perfil de vendedor. Después vuelve a guardar el producto." }
+  }
+  if (store.owner_id !== user.id) {
+    return { ok: false as const, error: "Solo puedes publicar productos en tu propia tienda." }
+  }
   const { error } = await supabase.from("products").insert({
     shopkeeper_id: user.id,
+    store_id: store.id,
     title: parsed.data.title.trim(),
     description: parsed.data.description?.trim() || null,
     image_url: parsed.data.image_url || null,
     price_cents: cents,
+    price_USDM: formatUnits(productUnitPriceWei(cents, parsed.data.currency, null), USDM_DECIMALS),
     currency: parsed.data.currency,
     stock: parsed.data.stock,
     active: true,
   })
 
-  if (error) return { ok: false as const, error: error.message }
+  if (error) {
+    console.error("[products] create failed", { code: error.code })
+    return { ok: false as const, error: "No pudimos guardar el producto. Inténtalo otra vez." }
+  }
 
   revalidatePath("/")
   revalidatePath("/dashboard")
@@ -74,7 +140,7 @@ const UpdateInput = z.object({
   title: z.string().min(2).max(120).optional(),
   description: z.string().max(800).optional(),
   image_url: z.string().url().optional().or(z.literal("")),
-  price: z.string().regex(/^\d+(\.\d{1,2})?$/, "Use a number like 120000").optional(),
+  price: z.string().trim().max(40).optional(),
   stock: z.coerce.number().int().min(0).optional(),
   currency: z.enum(["USD", "COP"]).optional(),
   active: z.coerce.boolean().optional(),
@@ -95,10 +161,12 @@ export async function updateProduct(formData: FormData) {
     price: formData.get("price") || undefined,
     stock: formData.get("stock") ?? undefined,
     currency: formData.get("currency") || undefined,
-    active: formData.get("active") ?? undefined,
+    active: formData.has("active_present")
+      ? formData.has("active") && !["false", "0", ""].includes(String(formData.get("active")))
+      : formData.get("active") ?? undefined,
   })
   if (!parsed.success) {
-    return { ok: false as const, error: parsed.error.issues[0]?.message ?? "Invalid input" }
+    return { ok: false as const, error: inputError(parsed.error) }
   }
 
   // Fetch existing product to verify ownership and track changes
@@ -108,10 +176,10 @@ export async function updateProduct(formData: FormData) {
     .eq("id", parsed.data.id)
     .single()
   if (fetchErr || !existing) {
-    return { ok: false as const, error: "Product not found" }
+    return { ok: false as const, error: "No encontramos ese producto." }
   }
   if (existing.shopkeeper_id !== user.id) {
-    return { ok: false as const, error: "You can only edit your own products" }
+    return { ok: false as const, error: "Solo puedes editar tus propios productos." }
   }
 
   // Build update object
@@ -136,8 +204,15 @@ export async function updateProduct(formData: FormData) {
       changes.image_url = { from: existing.image_url, to: img }
     }
   }
-  if (parsed.data.price !== undefined) {
-    const cents = Math.round(parseFloat(parsed.data.price) * 100)
+  // The edit form sends the stored price back as price_cents / 100 with two
+  // decimals ("12500.00"); that exact text means the price was not touched.
+  if (
+    parsed.data.price !== undefined &&
+    parsed.data.price !== (existing.price_cents / 100).toFixed(2)
+  ) {
+    const price = parseListingPrice(parsed.data.price, parsed.data.currency ?? existing.currency)
+    if (!price.ok) return { ok: false as const, error: price.message }
+    const cents = price.cents
     if (cents !== existing.price_cents) {
       updates.price_cents = cents
       changes.price_cents = { from: existing.price_cents, to: cents }
@@ -151,13 +226,23 @@ export async function updateProduct(formData: FormData) {
     updates.currency = parsed.data.currency
     changes.currency = { from: existing.currency, to: parsed.data.currency }
   }
+  if ("price_cents" in updates || "currency" in updates) {
+    const nextCents = typeof updates.price_cents === "number" ? updates.price_cents : existing.price_cents
+    const nextCurrency = parsed.data.currency ?? existing.currency
+    if (!Number.isSafeInteger(nextCents) || nextCents <= 0 || !["COP", "USD"].includes(nextCurrency)) {
+      return { ok: false as const, error: "El precio debe ser positivo y la moneda debe ser COP o USD." }
+    }
+    const nextPriceUSDM = formatUnits(productUnitPriceWei(nextCents, nextCurrency, null), USDM_DECIMALS)
+    updates.price_USDM = nextPriceUSDM
+    changes.price_USDM = { from: existing.price_USDM ?? null, to: nextPriceUSDM }
+  }
   if (parsed.data.active !== undefined && parsed.data.active !== existing.active) {
     updates.active = parsed.data.active
     changes.active = { from: existing.active, to: parsed.data.active }
   }
 
   if (Object.keys(updates).length === 0) {
-    return { ok: true as const, message: "No changes" }
+    return { ok: true as const, message: "No hay cambios para guardar." }
   }
 
   const { data: updated, error } = await supabase
@@ -167,7 +252,10 @@ export async function updateProduct(formData: FormData) {
     .select("*")
     .single()
 
-  if (error) return { ok: false as const, error: error.message }
+  if (error) {
+    console.error("[products] update failed", { code: error.code })
+    return { ok: false as const, error: "No pudimos guardar los cambios. Inténtalo otra vez." }
+  }
 
   // Record in audit log
   await supabase.from("audit_log").insert({

@@ -1,10 +1,44 @@
-export type RequestRegion = {
-  country: string
-  city: string
-  label: string
-  isDefaultFallback?: boolean
-}
+/**
+ * lib/geo.ts — request region, under its historical names.
+ *
+ * Every legacy export remains with the same name and call signature:
+ *   RequestRegion, REGION_CITIES, REGION_COUNTRY_NAMES, LANARK_REGION_COOKIE,
+ *   parseRegionCookie, serializeRegionCookie, getRequestRegion.
+ * Pure legacy cookie helpers live in lib/location/region.ts. Mounted browsing
+ * uses only direct approximate IP headers, never the persisted legacy choice.
+ */
 
+import {
+  parseRegionCookie as parseCookie,
+  REGION_COOKIE_NAME,
+  REGION_FALLBACK_CITY as FALLBACK_CITY,
+  serializeRegionCookie as serializeCookie,
+  type RegionCookie,
+  type RegionHeaderReader,
+  type RegionLocationResolver,
+  type ResolvedRegion,
+  type RegionSource as LegacyRegionSource,
+} from "./location/region"
+
+export type {
+  RegionConfidence,
+  RegionCookie,
+  RegionLocationResolver,
+} from "./location/region"
+
+export type RegionSource = LegacyRegionSource | "manual"
+/**
+ * Resolved region of a request. `country`, `city`, `label` and
+ * `isDefaultFallback` are the original fields; the rest are optional
+ * additions (department/municipality codes and names, `source`,
+ * `confidence`). See lib/location/region.ts.
+ */
+export type RequestRegion = Omit<ResolvedRegion, "source"> & { source?: RegionSource }
+
+/**
+ * Static lists retained only for backward-compatible imports.
+ * The mounted shopper correction does not use these or a DANE directory.
+ */
 export const REGION_CITIES: Record<string, string[]> = {
   CO: ["Bogotá D.C.", "Soacha", "Medellín", "Cali", "Barranquilla", "Bucaramanga"],
   MX: ["CDMX", "Monterrey", "Guadalajara"],
@@ -17,137 +51,77 @@ export const REGION_COUNTRY_NAMES: Record<string, string> = {
   PE: "Perú",
 }
 
-export const LANARK_REGION_COOKIE = "lanark_region"
+export const LANARK_REGION_COOKIE = REGION_COOKIE_NAME
 
-const DEFAULT_COUNTRY = "CO"
-const FALLBACK_CITY = "Seleccionar ciudad"
+/**
+ * Placeholder kept in `RequestRegion.city` when nothing is known beyond the
+ * country (`isDefaultFallback: true`). It is a prompt, not a place: no city is
+ * assumed for anybody.
+ */
+export const REGION_FALLBACK_CITY = FALLBACK_CITY
 
-function decodeUriSafe(raw: string): string {
+/** Spanish display name of a country code; falls back to the code itself. */
+export function regionCountryName(country: string): string {
+  const known = REGION_COUNTRY_NAMES[country]
+  if (known) return known
   try {
-    return decodeURIComponent(raw).trim()
+    return new Intl.DisplayNames(["es"], { type: "region" }).of(country) ?? country
   } catch (err) {
-    if (err instanceof Error) {
-      return raw.trim()
-    }
-    return raw.trim()
+    if (err instanceof RangeError) return country
+    throw err
   }
-}
-
-function decodeCity(raw: string | null): string | null {
-  if (!raw) return null
-  const city = decodeUriSafe(raw)
-  return city.length > 0 ? city : null
-}
-
-function extractRegionCookieValue(cookieHeader: string | null): string | null {
-  if (!cookieHeader) return null
-  const parts = cookieHeader.split(";")
-  for (const part of parts) {
-    const trimmed = part.trim()
-    if (trimmed.startsWith(`${LANARK_REGION_COOKIE}=`)) {
-      return trimmed.slice(LANARK_REGION_COOKIE.length + 1).trim()
-    }
-  }
-  return null
-}
-
-export function parseRegionCookie(
-  raw: string | null | undefined,
-): { country: string; city: string } | null {
-  if (!raw) return null
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-
-  const candidate = trimmed.includes(`${LANARK_REGION_COOKIE}=`)
-    ? extractRegionCookieValue(trimmed)
-    : trimmed
-  if (!candidate) return null
-
-  const decoded = decodeUriSafe(candidate)
-  if (!decoded) return null
-
-  if (decoded.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(decoded) as Record<string, unknown>
-      const country =
-        typeof parsed.country === "string" ? parsed.country.trim().toUpperCase() : ""
-      const city = typeof parsed.city === "string" ? parsed.city.trim() : ""
-      if (/^[A-Z]{2}$/.test(country) && city.length > 0 && city !== FALLBACK_CITY) {
-        return { country, city }
-      }
-      return null
-    } catch (err) {
-      if (err instanceof Error) {
-        return null
-      }
-      return null
-    }
-  }
-
-  if (decoded.includes(":")) {
-    const colonIdx = decoded.indexOf(":")
-    const country = decoded.slice(0, colonIdx).trim().toUpperCase()
-    const city = decoded.slice(colonIdx + 1).trim()
-    if (/^[A-Z]{2}$/.test(country) && city.length > 0 && city !== FALLBACK_CITY) {
-      return { country, city }
-    }
-  }
-
-  return null
-}
-
-export function serializeRegionCookie(country: string, city: string): string {
-  const normalizedCountry = country.trim().toUpperCase() || DEFAULT_COUNTRY
-  const normalizedCity = city.trim()
-  const encoded = encodeURIComponent(
-    JSON.stringify({ country: normalizedCountry, city: normalizedCity }),
-  )
-  return `${LANARK_REGION_COOKIE}=${encoded}; path=/; max-age=31536000; SameSite=Lax`
 }
 
 /**
- * 3-Tier Real Location Engine:
- * Tier 1: Explicit cookie (`lanark_region`)
- * Tier 2: Edge IP geolocation headers (`x-vercel-ip-country`, `x-vercel-ip-city`)
- * Tier 3: Local dev / no-header fallback (`Seleccionar ciudad, <COUNTRY>`)
+ * Parses the `lanark_region` cookie (bare value or a whole Cookie header).
+ * Existing `{country, city}` cookies parse exactly as before; cookies written
+ * by the municipality picker also carry `municipalityCode`.
+ */
+export function parseRegionCookie(raw: string | null | undefined): RegionCookie | null {
+  return parseCookie(raw)
+}
+
+/**
+ * Legacy pure helper, not for mounted browsing: the same URI-encoded JSON as before
+ * (`{country, city}`), optionally with `municipalityCode`.
+ */
+export function serializeRegionCookie(
+  country: string,
+  city: string,
+  municipalityCode?: string | null,
+): string {
+  return serializeCookie(country, city, municipalityCode)
+}
+
+/**
+ * Read trusted Vercel edge city/country directly. Deploy behind Vercel or a
+ * proxy that strips inbound x-vercel-ip-* headers. This is a browsing hint,
+ * never an authorization, delivery or exact municipality assertion.
+ * No cookies, coordinate lookup, persistence or telemetry. Legacy optional
+ * arguments are intentionally ignored, preserving call-site compatibility.
  */
 export function getRequestRegion(
-  h: { get(name: string): string | null },
-  cookieValue?: string | null,
+  h: RegionHeaderReader,
+  _cookieValue?: string | null,
+  _resolver?: RegionLocationResolver | null,
 ): RequestRegion {
-  // Tier 1: Cookie
-  const fromCookie =
-    parseRegionCookie(cookieValue) ?? parseRegionCookie(h.get("cookie"))
-  if (fromCookie) {
-    const { country, city } = fromCookie
-    return {
-      country,
-      city,
-      label: `${city}, ${country}`,
-      isDefaultFallback: false,
-    }
-  }
-
-  // Tier 2: Edge Headers
   const rawCountry = h.get("x-vercel-ip-country")?.trim().toUpperCase() ?? ""
-  const resolvedCountry = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : DEFAULT_COUNTRY
-  const edgeCity = decodeCity(h.get("x-vercel-ip-city"))
-
-  if (edgeCity) {
-    return {
-      country: resolvedCountry,
-      city: edgeCity,
-      label: `${edgeCity}, ${resolvedCountry}`,
-      isDefaultFallback: false,
+  const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : "CO"
+  let city: string | null = null
+  try {
+    const decoded = decodeURIComponent(h.get("x-vercel-ip-city") ?? "").trim()
+    if (decoded && decoded.length <= 120 && !/[\u0000-\u001f\u007f]/.test(decoded)) {
+      city = decoded.replace(/\s+/g, " ")
     }
+  } catch {
+    city = null
   }
-
-  // Tier 3: Local Dev / No-Header Fallback
-  const fallbackCountry = resolvedCountry || DEFAULT_COUNTRY
   return {
-    country: fallbackCountry,
-    city: FALLBACK_CITY,
-    label: `${FALLBACK_CITY}, ${fallbackCountry}`,
-    isDefaultFallback: true,
+    country,
+    city: city ?? FALLBACK_CITY,
+    label: `${city ?? FALLBACK_CITY}, ${country}`,
+    isDefaultFallback: !city,
+    source: city ? "ip-city" : "default",
+    confidence: city ? "guess" : "none",
   }
 }

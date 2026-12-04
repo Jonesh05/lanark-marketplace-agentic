@@ -5,6 +5,11 @@ import { ShopkeeperDashboard } from "@/components/dashboard/shopkeeper"
 import { ClientDashboard } from "@/components/dashboard/client"
 import { DashboardAutoPay } from "@/components/dashboard/auto-pay"
 import { computeSellerMetrics } from "@/lib/metrics/seller"
+import {
+  buildRollupsFromOrders,
+  loadStoreSalesRollups,
+  type SalesPeriodRollups,
+} from "@/lib/metrics/daily-store-metrics"
 import type { Product, Offer, Order, OrderItem, Profile, Store } from "@/lib/types"
 
 export const dynamic = "force-dynamic"
@@ -114,19 +119,39 @@ export default async function DashboardPage() {
     profile?.role === "shopkeeper" ? "shopkeeper" : "client"
 
   if (role === "shopkeeper") {
+    // PostgREST returns at most 1000 rows per request. Reaching that cap means
+    // older rows were left out, so history-wide totals are incomplete.
+    const METRICS_ROW_LIMIT = 1000
+
     let productList: Product[] = []
     let offerList: Offer[] = []
     let orderList: Order[] = []
     let itemList: OrderItem[] = []
     let storeRow: Store | null = null
+    let salesRollups: SalesPeriodRollups | undefined
+    let loadFailed = false
 
     try {
+      // Most recent rows first, so the windows the metrics report on (today,
+      // week, last 14 and 30 days) are the last thing a cut would touch.
+      const ordersPromise = supabase
+        .from("orders")
+        .select("*")
+        .eq("shopkeeper_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(METRICS_ROW_LIMIT)
+
+      const normalizedOrdersPromise: Promise<Order[]> = Promise.resolve(ordersPromise).then(
+        (res) => ((res.data ?? []) as RawOrderRow[]).map(normalizeOrder),
+      )
+
       const [
         productsRes,
         offersRes,
         ordersRes,
         orderItemsRes,
         storeRes,
+        rollupsRes,
       ] = await Promise.all([
         // Private dashboard scope: my_store_products is a security_invoker view
         // that filters to auth.uid() in the database, so the shopkeeper can
@@ -141,26 +166,21 @@ export default async function DashboardPage() {
           .eq("products.shopkeeper_id", user.id)
           .order("created_at", { ascending: false })
           .limit(50),
-        // Wider window than the old limit-20 so metrics (revenue, conversion,
-        // recurring customers) reflect real history, not just the latest page.
-        supabase
-          .from("orders")
-          .select("*")
-          .eq("shopkeeper_id", user.id)
-          .order("created_at", { ascending: false })
-          .limit(200),
+        ordersPromise,
         supabase
           .from("order_items")
           .select("*")
           .eq("shopkeeper_id", user.id)
           .order("created_at", { ascending: false })
-          .limit(500),
+          .limit(METRICS_ROW_LIMIT),
         // The shopkeeper's own storefront (renameable brand identity).
         supabase
           .from("stores")
           .select("*")
           .eq("owner_id", user.id)
           .maybeSingle(),
+        // Incremental PostgreSQL rollups (daily/weekly/monthly) with safe fallback.
+        loadStoreSalesRollups(supabase, user.id, normalizedOrdersPromise),
       ])
 
       let rawProducts = productsRes.data as Product[] | null
@@ -170,7 +190,23 @@ export default async function DashboardPage() {
           .select("*")
           .eq("shopkeeper_id", user.id)
           .order("created_at", { ascending: false })
+        if (fallbackProducts.error) {
+          loadFailed = true
+          console.warn("[dashboard] products query failed:", fallbackProducts.error.message)
+        }
         rawProducts = (fallbackProducts.data as Product[] | null) ?? []
+      }
+
+      const failedQueries: [string, { message: string } | null][] = [
+        ["offers", offersRes.error],
+        ["orders", ordersRes.error],
+        ["order_items", orderItemsRes.error],
+        ["stores", storeRes.error],
+      ]
+      for (const [name, error] of failedQueries) {
+        if (!error) continue
+        loadFailed = true
+        console.warn(`[dashboard] ${name} query failed:`, error.message)
       }
 
       productList = rawProducts ?? []
@@ -180,14 +216,22 @@ export default async function DashboardPage() {
         normalizeOrderItem,
       )
       storeRow = (storeRes.data ?? null) as Store | null
+      salesRollups = rollupsRes
     } catch (err) {
+      loadFailed = true
+      salesRollups = buildRollupsFromOrders(orderList)
       console.warn(
         "[dashboard] shopkeeper hydration fallback:",
         err instanceof Error ? err.message : "unknown error",
       )
     }
 
-    const metrics = computeSellerMetrics(orderList, itemList, productList)
+    const metrics = computeSellerMetrics(orderList, itemList, productList, Date.now(), {
+      truncated:
+        orderList.length >= METRICS_ROW_LIMIT || itemList.length >= METRICS_ROW_LIMIT,
+    })
+    // A failed load must not read as zero sales.
+    if (loadFailed) metrics.dataStatus = "error"
 
     return (
       <div className="min-h-svh">
@@ -200,6 +244,7 @@ export default async function DashboardPage() {
           orders={orderList}
           orderItems={itemList}
           metrics={metrics}
+          salesRollups={salesRollups}
         />
       </div>
     )

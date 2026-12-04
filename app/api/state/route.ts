@@ -7,6 +7,10 @@ export const dynamic = "force-dynamic"
 interface OrderItemStateRow {
   title_snapshot: string | null
   quantity: number | null
+  unit_price_cents?: number | null
+  currency?: string | null
+  line_total_USDM_wei?: string | null
+  line_total_cusd_wei?: string | null
 }
 
 interface OrderStateRow {
@@ -26,24 +30,70 @@ interface OrderStateRow {
   order_items: OrderItemStateRow[] | null
 }
 
+function parsePositiveWei(val: unknown): bigint {
+  if (val === null || val === undefined || val === "") return BigInt(0)
+  const raw = String(val).split(".")[0].replace(/[^0-9]/g, "")
+  if (!raw) return BigInt(0)
+  try {
+    const parsed = BigInt(raw)
+    return parsed > BigInt(0) ? parsed : BigInt(0)
+  } catch {
+    return BigInt(0)
+  }
+}
+
+function deriveItemsFallbackWei(items: OrderItemStateRow[] | null): string | null {
+  if (!Array.isArray(items) || items.length === 0) return null
+  let total = BigInt(0)
+  for (const item of items) {
+    const explicit = parsePositiveWei(item.line_total_USDM_wei ?? item.line_total_cusd_wei)
+    if (explicit > BigInt(0)) {
+      total += explicit
+      continue
+    }
+    const cents = typeof item.unit_price_cents === "number" ? item.unit_price_cents : 0
+    const qty = typeof item.quantity === "number" && item.quantity > 0 ? item.quantity : 1
+    if (cents > 0) {
+      const currency = (item.currency ?? "USD").toUpperCase()
+      const unitWei =
+        currency === "COP"
+          ? (BigInt(Math.round(cents)) * BigInt("1000000000000000000")) / BigInt(400000)
+          : BigInt(Math.round(cents)) * BigInt("10000000000000000")
+      total += unitWei * BigInt(qty)
+    }
+  }
+  return total > BigInt(0) ? total.toString() : null
+}
+
 function normalizeOrderRow(raw: Record<string, unknown>): OrderStateRow {
-  const amountWei =
+  const orderItems = Array.isArray(raw.order_items)
+    ? (raw.order_items as OrderItemStateRow[])
+    : null
+
+  const rawAmountWei =
     (raw.amount_USDM_wei as string | null | undefined) ??
     (raw.amount_cusd_wei as string | null | undefined) ??
     (raw.total_USDM_wei as string | null | undefined) ??
     (raw.total_cusd_wei as string | null | undefined) ??
     null
-  const totalWei =
+  const rawTotalWei =
     (raw.total_USDM_wei as string | null | undefined) ??
     (raw.total_cusd_wei as string | null | undefined) ??
-    amountWei
+    rawAmountWei
+
+  const resolvedPositive =
+    parsePositiveWei(rawTotalWei) > BigInt(0)
+      ? rawTotalWei
+      : parsePositiveWei(rawAmountWei) > BigInt(0)
+        ? rawAmountWei
+        : deriveItemsFallbackWei(orderItems) ?? rawTotalWei
 
   return {
     id: String(raw.id ?? ""),
     purchase_ref: (raw.purchase_ref as string | null | undefined) ?? null,
     qty: typeof raw.qty === "number" ? raw.qty : null,
-    amount_USDM_wei: amountWei,
-    total_USDM_wei: totalWei,
+    amount_USDM_wei: resolvedPositive ?? null,
+    total_USDM_wei: resolvedPositive ?? null,
     status: String(raw.status ?? "pending"),
     fulfillment_status: (raw.fulfillment_status as string | null | undefined) ?? null,
     tx_hash: (raw.tx_hash as string | null | undefined) ?? null,
@@ -54,9 +104,7 @@ function normalizeOrderRow(raw: Record<string, unknown>): OrderStateRow {
     products:
       (raw.products as { title: string } | Array<{ title: string }> | null | undefined) ??
       null,
-    order_items: Array.isArray(raw.order_items)
-      ? (raw.order_items as OrderItemStateRow[])
-      : null,
+    order_items: orderItems,
   }
 }
 
@@ -118,7 +166,7 @@ export async function GET() {
   const ordersQuery = supabase
     .from("orders")
     .select(
-      "id,purchase_ref,qty,amount_USDM_wei,total_USDM_wei,status,fulfillment_status,tx_hash,deposit_tx_hash,release_tx_hash,escrow_address,created_at,products(title),order_items(title_snapshot,quantity)",
+      "id,purchase_ref,qty,amount_USDM_wei,total_USDM_wei,status,fulfillment_status,tx_hash,deposit_tx_hash,release_tx_hash,escrow_address,created_at,products(title),order_items(title_snapshot,quantity,unit_price_cents,currency,line_total_USDM_wei)",
     )
     .eq(isShop ? "shopkeeper_id" : "client_id", user.id)
     .order("created_at", { ascending: false })

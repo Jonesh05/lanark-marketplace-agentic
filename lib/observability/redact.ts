@@ -6,7 +6,7 @@ import type { ErrorEvent, EventHint } from "@sentry/nextjs"
  * runs in both the Node and Edge runtimes.
  */
 const SENSITIVE_KEY =
-  /^(signature|message|nonce|api[-_]?key|authorization|cookie|set-cookie|private[-_]?key|service[-_]?role|password|secret|token|access_token|refresh_token)$/i
+  /^(signature|message|nonce|api[-_]?key|authorization|cookie|set-cookie|private[-_]?key|service[-_]?role|password|secret|token|access_token|refresh_token|nit|tax[-_]?id|taxid|rut|document[-_]?number|documentnumber)$/i
 
 // 0x-prefixed 65-byte signatures / 32-byte private keys.
 const HEX_SECRET = /0x[0-9a-fA-F]{64,}/g

@@ -6,10 +6,10 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 import { formatPrice } from "@/lib/format"
+import { formatCatalogPrice, toLocalCopCents } from "@/lib/catalog-price"
 import { productUSDM, COP_PER_USD } from "@/lib/pricing"
-import { SETTLEMENT_SYMBOL } from "@/lib/celo"
-import { OPERATIONAL_SYMBOL } from "@/lib/currency"
 import { checkoutCart, authorizeOrder } from "@/app/actions/checkout"
+import { useSettleOrder } from "@/hooks/use-settle-order"
 import copy from "@/lib/copy/en"
 
 type Line = {
@@ -19,6 +19,7 @@ type Line = {
   quantity: number
   unit_price_cents: number
   currency: string
+  price_USDM?: number | string | null
 }
 
 type Group = {
@@ -50,6 +51,9 @@ export default function CartView({
   const [isPending, startTransition] = useTransition()
   const submittingRef = useRef(false)
   const [pendingId, setPendingId] = React.useState<string | null>(null)
+  const { settle, isMiniPay } = useSettleOrder(() => {
+    router.push("/dashboard")
+  })
 
   const empty = groups.every((g) => g.lines.length === 0)
 
@@ -119,33 +123,64 @@ export default function CartView({
     }
   }
 
-  async function placeOrder() {
-    if (!address.trim()) {
+  async function placeOrder(mode: "x402" | "pse_manual" = "x402") {
+    if (submittingRef.current) return
+    if (!shipping.trim()) {
       toast.error(copy.cart.needAddress)
       return
     }
+    submittingRef.current = true
     setPlacing(true)
+
+    let res: Awaited<ReturnType<typeof checkoutCart>>
     try {
-      const res = await checkoutCart(address.trim())
-      if (!res.ok) {
-        toast.error(res.error || copy.cart.orderError)
-        setPlacing(false)
-        return
-      }
+      res = await checkoutCart(shipping.trim())
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.name : "checkout_action_failed"
+      console.warn("[cart] checkoutCart invocation failed:", reason)
+      toast.error(copy.cart.orderError)
+      submittingRef.current = false
+      setPlacing(false)
+      return
+    }
+
+    if (!res.ok) {
+      toast.error(res.error || copy.cart.orderError)
+      submittingRef.current = false
+      setPlacing(false)
+      return
+    }
+
+    // Order is now durably created in the database. Never show an order-creation
+    // failure from this point onward; fall back cleanly to /dashboard if needed.
+    const firstOrderId = res.orders?.[0]?.order_id
+    const targetUrl =
+      mode === "pse_manual"
+        ? firstOrderId
+          ? `/dashboard?pay=${firstOrderId}&method=pse`
+          : "/dashboard?method=pse"
+        : firstOrderId
+          ? `/dashboard?pay=${firstOrderId}`
+          : "/dashboard"
+
+    try {
       // Move each freshly created (preinscribed) order to "pending" so it is
-      // ready for the on-chain balance gate (confirm) on the dashboard.
-      await Promise.all(
-        (res.orders ?? []).map((o) =>
-          authorizeOrder(o.order_id).catch(() => null),
-        ),
+      // ready for the on-chain balance gate / x402 / PSE checkout.
+      await Promise.allSettled(
+        (res.orders ?? []).map((o) => authorizeOrder(o.order_id)),
       )
       toast.success(copy.cart.orderOk)
-      setPlacing(false)
-      const firstOrderId = res.orders?.[0]?.order_id
-      router.push(firstOrderId ? `/dashboard?pay=${firstOrderId}` : "/dashboard")
-    } catch {
-      toast.error(copy.cart.orderError)
-      setPlacing(false)
+      if (mode === "x402" && firstOrderId && isMiniPay) {
+        submittingRef.current = false
+        setPlacing(false)
+        await settle(firstOrderId)
+        return
+      }
+      router.push(targetUrl)
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.name : "post_checkout_handoff_failed"
+      console.warn("[cart] post-checkout handoff fallback:", reason)
+      router.push(targetUrl)
     }
   }
 
@@ -165,33 +200,44 @@ export default function CartView({
     )
   }
 
-  // Grand totals per currency (currencies are not summed together).
-  const totals = new Map<string, number>()
-  for (const g of groups)
-    for (const l of g.lines)
-      totals.set(l.currency, (totals.get(l.currency) ?? 0) + lineTotal(l))
+  function lineLocalUnitCopCents(l: Line): number {
+    const converted = toLocalCopCents(l.unit_price_cents, l.currency || "COP")
+    if (converted !== null) return converted
+    return Math.round(
+      productUSDM(l.unit_price_cents, l.currency || "COP", l.price_USDM) *
+        COP_PER_USD *
+        100,
+    )
+  }
 
-  // Operational settlement total: every line, regardless of native currency,
-  // projects onto the same USDM rail (USDm) and its peso view (COPm). This is
-  // the amount the escrow actually moves on-chain.
+  function lineLocalTotalCopCents(l: Line): number {
+    return lineLocalUnitCopCents(l) * l.quantity
+  }
+
+  // Unified local COP grand total across all cart lines.
   const settlementUSDM = groups.reduce(
     (s, g) =>
       s +
       g.lines.reduce(
-        (ls, l) => ls + productUSDM(l.unit_price_cents, l.currency) * l.quantity,
+        (ls, l) =>
+          ls +
+          productUSDM(l.unit_price_cents, l.currency || "COP", l.price_USDM) *
+            l.quantity,
         0,
       ),
     0,
   )
-  const settlementCop = Math.round(settlementUSDM * COP_PER_USD)
+  const settlementCopCents = Math.round(settlementUSDM * COP_PER_USD * 100)
 
   return (
     <div className="grid gap-8 lg:grid-cols-[1fr_320px]">
       {/* Items grouped by seller (single-vendor settlement) */}
       <div className="flex flex-col gap-6">
         {groups.map((g) => {
-          const sub = g.lines.reduce((s, l) => s + lineTotal(l), 0)
-          const currency = g.lines[0]?.currency ?? "USD"
+          const subCopCents = g.lines.reduce(
+            (s, l) => s + lineLocalTotalCopCents(l),
+            0,
+          )
           return (
             <section
               key={g.shopkeeper_id}
@@ -216,7 +262,7 @@ export default function CartView({
                   )}
                 </div>
                 <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                  {formatPrice(sub, currency)}
+                  {formatCatalogPrice(subCopCents, "COP")} COP
                 </span>
               </header>
 
@@ -241,7 +287,7 @@ export default function CartView({
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{l.title}</p>
                       <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {formatPrice(l.unit_price_cents, l.currency)} ·{" "}
+                        {formatCatalogPrice(lineLocalUnitCopCents(l), "COP")} ·{" "}
                         {copy.cart.unit}
                       </p>
                     </div>
@@ -270,8 +316,8 @@ export default function CartView({
                       </button>
                     </div>
 
-                    <div className="w-20 shrink-0 text-right font-mono text-sm tabular-nums">
-                      {formatPrice(lineTotal(l), l.currency)}
+                    <div className="w-24 shrink-0 text-right font-mono text-sm tabular-nums">
+                      {formatCatalogPrice(lineLocalTotalCopCents(l), "COP")}
                     </div>
 
                     <button
@@ -293,31 +339,11 @@ export default function CartView({
       {/* Checkout summary */}
       <aside className="flex h-fit flex-col gap-4 rounded-xl border border-border/60 bg-card p-5 lg:sticky lg:top-20">
         <h2 className="font-serif text-xl">{copy.cart.grandTotal}</h2>
-        <div className="flex flex-col gap-1.5 border-b border-border/40 pb-4">
-          {Array.from(totals.entries()).map(([cur, amt]) => (
-            <div
-              key={cur}
-              className="flex items-center justify-between text-sm"
-            >
-              <span className="text-muted-foreground">{cur}</span>
-              <span className="font-mono tabular-nums">
-                {formatPrice(amt, cur)}
-              </span>
-            </div>
-          ))}
-        </div>
-
         <div className="flex flex-col gap-1 border-b border-border/40 pb-4">
           <div className="flex items-center justify-between text-sm font-semibold">
-            <span className="text-muted-foreground">Liquidación</span>
+            <span className="text-muted-foreground">Total estimado (COP)</span>
             <span className="font-mono tabular-nums">
-              {settlementUSDM.toFixed(2)} {SETTLEMENT_SYMBOL}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground/80">
-            <span>En pesos</span>
-            <span className="font-mono tabular-nums">
-              {OPERATIONAL_SYMBOL} {settlementCop.toLocaleString("es-CO")}
+              {formatPrice(settlementCopCents, "COP")}
             </span>
           </div>
         </div>
@@ -327,8 +353,8 @@ export default function CartView({
             {copy.cart.shippingLabel}
           </span>
           <textarea
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
+            value={shipping}
+            onChange={(e) => setShipping(e.target.value)}
             placeholder={copy.cart.shippingPlaceholder}
             rows={3}
             className="resize-none rounded-md border border-border/60 bg-background px-3 py-2 text-sm outline-none focus:border-accent/60"
@@ -339,14 +365,36 @@ export default function CartView({
           {copy.cart.singleVendorNote}
         </p>
 
-        <button
-          type="button"
-          onClick={placeOrder}
-          disabled={placing}
-          className="inline-flex items-center justify-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground transition hover:bg-accent/90 disabled:opacity-50"
-        >
-          {placing ? copy.cart.placing : copy.cart.checkout}
-        </button>
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => void placeOrder("x402")}
+            disabled={placing}
+            className="inline-flex items-center justify-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground transition hover:bg-accent/90 disabled:opacity-50"
+          >
+            {placing
+              ? copy.cart.placing
+              : isMiniPay
+                ? "Pagar ahora con MiniPay"
+                : copy.cart.checkout}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void placeOrder("pse_manual")}
+            disabled={placing}
+            className="inline-flex items-center justify-center rounded-md border border-border/70 bg-background px-4 py-2 text-xs font-medium text-foreground transition hover:bg-muted/50 disabled:opacity-50"
+          >
+            Pagar con cuenta bancaria (PSE Colombia)
+          </button>
+
+          <Link
+            href="/app"
+            className="mt-1 text-center font-mono text-[10px] uppercase tracking-wider text-accent/90 hover:underline"
+          >
+            ¿Prefieres comprar con el asistente IA? →
+          </Link>
+        </div>
       </aside>
     </div>
   )

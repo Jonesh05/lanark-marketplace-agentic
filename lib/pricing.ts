@@ -35,13 +35,13 @@ export function productUSDM(
 ): number {
   if (priceUSDM !== null && priceUSDM !== undefined && String(priceUSDM).trim() !== "") {
     const raw = String(priceUSDM).trim()
-    // Validate decimal format without using Number(), which silently truncates
-    // large strings (>2^53) and can mislead downstream wei conversion.
-    if (/^\d+(\.\d+)?$/.test(raw) && raw !== "0" && !raw.startsWith("0.0")) {
-      return parseFloat(raw)
-    }
-    if (/^0\.0\d+/.test(raw)) {
-      return parseFloat(raw)
+    // Validate decimal format and reject zero/non-positive/non-finite strings
+    // (e.g., "0.00") so they fall through to native priceCents conversion.
+    if (/^\d+(\.\d+)?$/.test(raw)) {
+      const n = Number(raw)
+      if (Number.isFinite(n) && n > 0) {
+        return parseFloat(raw)
+      }
     }
   }
   const major = priceMajor(priceCents)

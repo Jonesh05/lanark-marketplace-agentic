@@ -1,4 +1,4 @@
-import type { Address, Hex } from "viem"
+import type { EvmAddress, HexString } from "@/domain/value-objects/chain-primitives"
 
 export enum EscrowOnChainState {
   Created = 0,
@@ -10,27 +10,27 @@ export enum EscrowOnChainState {
 }
 
 export interface EscrowDeploymentResult {
-  escrowAddress: Address
-  txHash: Hex | null
-  orderRef?: Hex
+  escrowAddress: EvmAddress
+  txHash: HexString | null
+  orderRef?: HexString
   isExisting?: boolean
 }
 
 export interface EscrowPort {
   createEscrow(
     orderId: string,
-    buyer: Address,
-    seller: Address,
+    buyer: EvmAddress,
+    seller: EvmAddress,
     amountWei: bigint,
-  ): Promise<{ escrowAddress: Address; txHash: Address | Hex }>;
-  readEscrowState(escrowAddress: Address): Promise<{
+  ): Promise<{ escrowAddress: EvmAddress; txHash: EvmAddress | HexString }>
+  readEscrowState(escrowAddress: EvmAddress): Promise<{
     state: number | EscrowOnChainState
     amountWei: bigint
-    buyer: Address
-    seller: Address
+    buyer: EvmAddress
+    seller: EvmAddress
     balanceWei?: bigint
-    token?: Address
-  }>;
-  releaseEscrow(escrowAddress: Address): Promise<{ txHash: Address | Hex }>;
-  predictEscrowAddress?(orderId: string): Promise<Address>;
+    token?: EvmAddress
+  }>
+  releaseEscrow(escrowAddress: EvmAddress): Promise<{ txHash: EvmAddress | HexString }>
+  predictEscrowAddress?(orderId: string): Promise<EvmAddress>
 }

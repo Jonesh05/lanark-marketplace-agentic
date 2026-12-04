@@ -143,19 +143,19 @@ export function WalletManage({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex flex-col gap-1">
             <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-              Bound to your Sablon account
+              Vinculada a tu cuenta LANARK
             </span>
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-accent" />
               <span className="font-mono text-sm">
-                {boundAddress ? shortAddress(boundAddress) : "no wallet"}
+                {boundAddress ? shortAddress(boundAddress) : "sin billetera"}
               </span>
               <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-widest text-muted-foreground">
-                {role}
+                {role === "shopkeeper" ? "comercio" : "comprador"}
               </span>
               {isGuest && (
                 <span className="rounded border border-accent/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-widest text-accent">
-                  guest
+                  visitante
                 </span>
               )}
             </div>
@@ -163,12 +163,12 @@ export function WalletManage({
           {isMiniPay ? (
             <span className="inline-flex h-9 items-center gap-2 rounded-md border border-accent/30 bg-accent/5 px-3 font-mono text-[10px] uppercase tracking-widest text-accent">
               <Plug className="h-3.5 w-3.5" />
-              MiniPay wallet
+              MiniPay activa
             </span>
           ) : (
             <Button onClick={() => open?.()} variant="outline" className="h-9 gap-2">
               <Plug className="h-3.5 w-3.5" />
-              {isConnected ? "Switch network" : "Open AppKit"}
+              {isConnected ? "Cambiar red" : "Conectar cuenta"}
             </Button>
           )}
         </div>
@@ -182,8 +182,8 @@ export function WalletManage({
               address={liveAddress}
               label={
                 role === "shopkeeper"
-                  ? "Your payout address (share to receive)"
-                  : "Your wallet address"
+                  ? "Dirección de cobro de tu comercio"
+                  : "Tu dirección de pagos"
               }
             />
             {boundAddress &&
@@ -246,11 +246,23 @@ export function WalletManage({
       </section>
 
       {liveAddress && balance !== null && Number(balance) === 0 && (
-        <p className="-mt-3 rounded-lg border border-border/60 bg-card/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-          {role === "shopkeeper"
-            ? copy.wallet.waitingShopkeeper
-            : copy.wallet.waitingClient}
-        </p>
+        <div className="-mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+          <span>
+            {role === "shopkeeper"
+              ? copy.wallet.waitingShopkeeper
+              : copy.wallet.waitingClient}
+          </span>
+          {role !== "shopkeeper" && (
+            <a
+              href="https://link.minipay.xyz/add_cash?tokens=USDM,USDT,USDC"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-widest text-accent hover:bg-accent/20"
+            >
+              Recargar en MiniPay ↗
+            </a>
+          )}
+        </div>
       )}
 
       <section className="rounded-xl border border-border/60 bg-card/40 p-5">
@@ -258,25 +270,36 @@ export function WalletManage({
           <div className="flex items-center gap-2">
             <Plug className="h-3.5 w-3.5 text-accent" />
             <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-              Live wallet session
+              Sesión de pago activa
             </span>
           </div>
           {isMiniPay ? (
-            <p className="text-sm text-muted-foreground">
-              You are inside MiniPay. Lanark uses your embedded MiniPay wallet
-              automatically — no separate connection or network switch is
-              needed.
-            </p>
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-muted-foreground">
+                Estás dentro de MiniPay. LANARK usa tu billetera integrada de
+                forma transparente — sin cambios manuales de red ni pasos
+                adicionales, con soporte nativo para abonar el gas en USDm.
+              </p>
+              <div>
+                <a
+                  href="https://link.minipay.xyz/add_cash?tokens=USDM,USDT,USDC"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-9 items-center gap-2 rounded-md border border-accent/40 bg-accent/10 px-3 text-xs font-medium text-accent transition hover:bg-accent/20"
+                >
+                  Recargar saldo (Add Cash / El Dorado) ↗
+                </a>
+              </div>
+            </div>
           ) : !isConnected ? (
             <div className="flex flex-col gap-3">
               <p className="text-sm text-muted-foreground">
-                Open AppKit to connect a wallet, view your account, or change
-                network. Your bound address stays the same — this only
-                hydrates the in-page session.
+                Conecta tu cuenta para consultar el saldo y autorizar pagos en
+                garantía. Tu dirección vinculada se mantiene intacta.
               </p>
               <Button onClick={() => open?.()} className="h-10 w-fit gap-2">
                 <Wallet className="h-4 w-4" />
-                Open AppKit
+                Conectar billetera
               </Button>
             </div>
           ) : (
@@ -290,7 +313,7 @@ export function WalletManage({
                 </span>
                 {!isMatch && boundAddress && (
                   <span className="rounded border border-destructive/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-widest text-destructive">
-                    different from bound
+                    difiere de tu dirección vinculada
                   </span>
                 )}
               </div>
@@ -301,7 +324,7 @@ export function WalletManage({
                   className="h-9 gap-2"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  Account
+                  Cuenta
                 </Button>
                 <Button
                   onClick={() => open?.({ view: "Networks" })}

@@ -22,6 +22,29 @@ import {
   type ArcWebhookTransportResponse,
 } from "./arc-webhook.adapter"
 import { SseNotificationAdapter, SseAdapter, type SseEventListener } from "./sse.adapter"
+import {
+  EmailNotificationAdapter,
+  buildTransactionalEmailHtml,
+  sendSmtpMessage,
+  type EmailAdapterConfig,
+  type EmailHttpTransport,
+  type EmailSendPayload,
+  type SmtpConfig,
+} from "./email.adapter"
+import {
+  SmsNotificationAdapter,
+  type SmsAdapterConfig,
+  type SmsHttpTransport,
+  type SmsSendPayload,
+} from "./sms.adapter"
+import {
+  isDeliverableEmail,
+  isPlaceholderPhone,
+  maskEmail,
+  maskPhone,
+  normalizeColombianPhone,
+  sanitizeNotificationMetadata,
+} from "./pii"
 
 export {
   ArcWebhookAdapter,
@@ -37,6 +60,23 @@ export {
   SseNotificationAdapter,
   SseAdapter,
   type SseEventListener,
+  EmailNotificationAdapter,
+  buildTransactionalEmailHtml,
+  sendSmtpMessage,
+  type EmailAdapterConfig,
+  type EmailHttpTransport,
+  type EmailSendPayload,
+  type SmtpConfig,
+  SmsNotificationAdapter,
+  type SmsAdapterConfig,
+  type SmsHttpTransport,
+  type SmsSendPayload,
+  isDeliverableEmail,
+  isPlaceholderPhone,
+  maskEmail,
+  maskPhone,
+  normalizeColombianPhone,
+  sanitizeNotificationMetadata,
 }
 
 /**
@@ -58,23 +98,21 @@ export class CompositeNotificationAdapter implements NotificationPort {
     // 2. Dispatch to external ARC webhook if configured
     const webhookResult = await this.webhookAdapter.dispatch(event)
 
-    // If webhook succeeded, return its result (including eventId & signature)
     if (webhookResult.ok) {
       return webhookResult
     }
 
-    // If webhook was unconfigured or skipped, but SSE dispatched
     if (webhookResult.error === "provider_not_configured" && sseResult?.ok) {
       return {
         ok: true,
         status: "dispatched",
         channel: "sse_webpush",
+        provider: "sse",
         eventId: sseResult.eventId,
         timestamp: sseResult.timestamp,
       }
     }
 
-    // Otherwise return honest webhook status (e.g. provider_not_configured or failed)
     return webhookResult
   }
 }

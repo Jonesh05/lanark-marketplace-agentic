@@ -1,6 +1,5 @@
 "use server"
 
-import crypto from "node:crypto"
 import { z } from "zod"
 import { revalidatePath } from "next/cache"
 import { createClient } from "@/lib/supabase/server"
@@ -21,20 +20,27 @@ import {
   verifyReceptionPinConstantTime,
   MAX_PIN_ATTEMPTS,
 } from "@/lib/vault/crypto"
-import { notifyUser } from "@/lib/notify"
+import {
+  ensureOrderFundedEventAndPin as ensureOrderFundedEventAndPinCore,
+  resolveVaultRowForOrder,
+  sha256Hex,
+  type DeliverySlotKind,
+  type PlaintextDeliveryRecord,
+  type VaultRowRecord,
+} from "@/lib/vault/funded-pin"
+import {
+  notifyUser,
+  maskEmail,
+  normalizeColombianPhone,
+  resolveHonestDeliveryStatus,
+} from "@/lib/notify"
+import { resolveUserNotificationContact } from "@/lib/notify/contacts"
 import { CELO_CHAIN_ID, USDMWeiToHuman } from "@/lib/celo"
 import { formatCopm } from "@/lib/currency"
 
 // ============================================================================
 // Zod Input Schemas
 // ============================================================================
-
-export type DeliverySlotKind =
-  | "EXPRESS 30-45 MIN"
-  | "FRANJA AM 8-12"
-  | "FRANJA PM 2-6"
-  | "FRANJA AM"
-  | "FRANJA PM"
 
 const DeliverySlotEnum = z.enum([
   "EXPRESS 30-45 MIN",
@@ -50,7 +56,7 @@ function normalizeDeliverySlot(slot?: string | null): DeliverySlotKind {
   return "EXPRESS 30-45 MIN"
 }
 
-export const SaveDeliveryProfileSchema = z.object({
+const SaveDeliveryProfileSchema = z.object({
   recipientName: z.string().min(1, "Nombre de destinatario requerido").max(120),
   streetAddress: z.string().min(3, "Dirección requerida").max(250),
   complement: z.string().max(120).optional().default(""),
@@ -65,7 +71,7 @@ export const SaveDeliveryProfileSchema = z.object({
 
 export type SaveDeliveryProfileInput = z.infer<typeof SaveDeliveryProfileSchema>
 
-export const GetDeliveryDetailsSchema = z.object({
+const GetDeliveryDetailsSchema = z.object({
   orderId: z.string().uuid("ID de pedido inválido"),
 })
 
@@ -89,21 +95,6 @@ const VerifyOrderReceptionPinSchema = z.object({
   orderId: z.string().uuid("ID de pedido inválido"),
   pin: z.string().regex(/^\d{4}$/, "El PIN de recepción debe tener exactamente 4 dígitos"),
 })
-
-export interface PlaintextDeliveryRecord {
-  recipientName: string
-  streetAddress: string
-  complement?: string
-  city: string
-  department: string
-  postalCode?: string
-  phone: string
-  deliveryNotes?: string
-  deliverySlot?: DeliverySlotKind
-  normalizedAddress: string
-  normalizedPhone: string
-  [key: string]: unknown
-}
 
 export interface OrderDeliveryMeta {
   id: string
@@ -132,7 +123,8 @@ export interface ClientReceptionReceipt {
   depositTxHash: string | null
   releaseTxHash: string | null
   deliverySlot: DeliverySlotKind
-  maskedPhone: string
+  maskedPhone: string | null
+  maskedEmail?: string | null
   notificationStatus: string
   pin: string
   verified: boolean
@@ -140,21 +132,6 @@ export interface ClientReceptionReceipt {
   attempts: number
   maxAttempts: number
   createdAt: string
-}
-
-interface VaultRowRecord {
-  id: string
-  user_id: string
-  order_id: string | null
-  user_salt: string
-  encrypted_data: string
-  iv: string
-  auth_tag: string
-  reception_pin_ciphertext?: string | null
-  reception_pin_iv?: string | null
-  reception_pin_tag?: string | null
-  reception_pin_attempts?: number | null
-  reception_pin_verified_at?: string | null
 }
 
 interface OrderVaultLookupRow {
@@ -185,10 +162,6 @@ interface BuyerProfileLookupRow {
   neighborhood?: string | null
 }
 
-function sha256Hex(payload: Record<string, unknown>): string {
-  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex")
-}
-
 function safeWei(value: string | number | bigint | null | undefined): bigint {
   if (value === null || value === undefined || value === "") return BigInt(0)
   if (typeof value === "bigint") return value
@@ -201,42 +174,6 @@ function safeWei(value: string | number | bigint | null | undefined): bigint {
   }
 }
 
-async function resolveVaultRowForOrder(
-  admin: ReturnType<typeof createAdminClient>,
-  order: { id: string; client_id: string; delivery_vault_id?: string | null },
-): Promise<VaultRowRecord | null> {
-  const selectCols =
-    "id, user_id, order_id, user_salt, encrypted_data, iv, auth_tag, reception_pin_ciphertext, reception_pin_iv, reception_pin_tag, reception_pin_attempts, reception_pin_verified_at"
-
-  if (order.delivery_vault_id) {
-    const { data } = await admin
-      .from("delivery_vault")
-      .select(selectCols)
-      .eq("id", order.delivery_vault_id)
-      .maybeSingle<VaultRowRecord>()
-    if (data) return data
-  }
-
-  const { data: byOrder } = await admin
-    .from("delivery_vault")
-    .select(selectCols)
-    .eq("order_id", order.id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle<VaultRowRecord>()
-  if (byOrder) return byOrder
-
-  const { data: byUser } = await admin
-    .from("delivery_vault")
-    .select(selectCols)
-    .eq("user_id", order.client_id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle<VaultRowRecord>()
-
-  return byUser ?? null
-}
-
 /**
  * Idempotently logs `order.funded:<txHash>` in `domain_events_log` and ensures
  * the order's `delivery_vault` record holds an AES-256-GCM encrypted 4-digit reception PIN.
@@ -246,171 +183,9 @@ export async function ensureOrderFundedEventAndPin(params: {
   clientId: string
   txHash: string
   deliveryVaultId?: string | null
+  emitNotification?: boolean
 }): Promise<{ pin: string; vaultRow: VaultRowRecord | null }> {
-  const admin = createAdminClient()
-  const nowIso = new Date().toISOString()
-  const effectiveTxKey = params.txHash.trim() || params.orderId
-
-  // 1. Idempotent domain_events_log upsert (`onConflict: "event_key", ignoreDuplicates: true`)
-  try {
-    const payloadHash = sha256Hex({
-      orderId: params.orderId,
-      clientId: params.clientId,
-      txHash: effectiveTxKey,
-      chainId: CELO_CHAIN_ID,
-    })
-    await admin.from("domain_events_log").upsert(
-      {
-        event_key: `order.funded:${effectiveTxKey}`,
-        topic: "order.funded",
-        aggregate_id: params.orderId,
-        payload_hash: payloadHash,
-        status: "processed",
-        processed_at: nowIso,
-      },
-      { onConflict: "event_key", ignoreDuplicates: true },
-    )
-  } catch (err: unknown) {
-    const reason = err instanceof Error ? err.name : "domain_event_log_skipped"
-    console.warn("[delivery_vault] domain_events_log upsert note:", reason)
-  }
-
-  // 2. Check existing vault record for this order/buyer
-  const existingVault = await resolveVaultRowForOrder(admin, {
-    id: params.orderId,
-    client_id: params.clientId,
-    delivery_vault_id: params.deliveryVaultId,
-  })
-
-  if (
-    existingVault?.reception_pin_ciphertext &&
-    existingVault?.reception_pin_iv &&
-    existingVault?.reception_pin_tag
-  ) {
-    try {
-      const existingPin = decryptReceptionPin(
-        existingVault.reception_pin_ciphertext,
-        existingVault.reception_pin_iv,
-        existingVault.reception_pin_tag,
-      )
-      return { pin: existingPin, vaultRow: existingVault }
-    } catch (err: unknown) {
-      const reason = err instanceof Error ? err.name : "pin_decrypt_regen"
-      console.warn("[delivery_vault] regenerating unreadable reception pin:", reason)
-    }
-  }
-
-  const newPin = generateReceptionPin()
-  const encryptedPin = encryptReceptionPin(newPin)
-
-  if (existingVault) {
-    const { data: updated } = await admin
-      .from("delivery_vault")
-      .update({
-        order_id: existingVault.order_id ?? params.orderId,
-        reception_pin_ciphertext: encryptedPin.ciphertext,
-        reception_pin_iv: encryptedPin.iv,
-        reception_pin_tag: encryptedPin.authTag,
-        reception_pin_attempts: existingVault.reception_pin_attempts ?? 0,
-        updated_at: nowIso,
-      })
-      .eq("id", existingVault.id)
-      .select(
-        "id, user_id, order_id, user_salt, encrypted_data, iv, auth_tag, reception_pin_ciphertext, reception_pin_iv, reception_pin_tag, reception_pin_attempts, reception_pin_verified_at",
-      )
-      .maybeSingle<VaultRowRecord>()
-
-    if (!params.deliveryVaultId) {
-      await admin
-        .from("orders")
-        .update({ delivery_vault_id: existingVault.id })
-        .eq("id", params.orderId)
-    }
-
-    try {
-      await notifyUser({
-        userId: params.clientId,
-        kind: "order.accepted",
-        orderId: params.orderId,
-        body: `LANARK: tu pago en garantía quedó asegurado. Tu código PIN de recepción de 4 dígitos está disponible en tu panel.`,
-      })
-    } catch (err: unknown) {
-      const reason = err instanceof Error ? err.name : "funded_notify_skipped"
-      console.warn("[delivery_vault] funded notification note:", reason)
-    }
-
-    return {
-      pin: newPin,
-      vaultRow: updated ?? {
-        ...existingVault,
-        reception_pin_ciphertext: encryptedPin.ciphertext,
-        reception_pin_iv: encryptedPin.iv,
-        reception_pin_tag: encryptedPin.authTag,
-      },
-    }
-  }
-
-  // If the buyer has not saved a delivery profile yet, create a placeholder vault record holding the encrypted PIN
-  const userSalt = generateUserSalt()
-  const placeholderAddressHash = computeSaltedHash("pending_buyer_address", userSalt)
-  const placeholderContactHash = computeSaltedHash("+573000000040", userSalt)
-  const placeholderPayload: PlaintextDeliveryRecord = {
-    recipientName: "Cliente Verificado",
-    streetAddress: "Pendiente por confirmar dirección",
-    complement: "",
-    city: "Bogotá",
-    department: "Cundinamarca",
-    postalCode: "",
-    phone: "+57 300 000 0040",
-    deliveryNotes: "",
-    deliverySlot: "EXPRESS 30-45 MIN",
-    normalizedAddress: "pendiente por confirmar direccion",
-    normalizedPhone: "+573000000040",
-  }
-  const encryptedData = encryptVaultData(placeholderPayload)
-
-  const { data: created } = await admin
-    .from("delivery_vault")
-    .insert({
-      user_id: params.clientId,
-      order_id: params.orderId,
-      user_salt: userSalt,
-      address_hash: placeholderAddressHash,
-      contact_hash: placeholderContactHash,
-      encrypted_data: encryptedData.ciphertext,
-      iv: encryptedData.iv,
-      auth_tag: encryptedData.authTag,
-      key_version: 1,
-      reception_pin_ciphertext: encryptedPin.ciphertext,
-      reception_pin_iv: encryptedPin.iv,
-      reception_pin_tag: encryptedPin.authTag,
-      reception_pin_attempts: 0,
-    })
-    .select(
-      "id, user_id, order_id, user_salt, encrypted_data, iv, auth_tag, reception_pin_ciphertext, reception_pin_iv, reception_pin_tag, reception_pin_attempts, reception_pin_verified_at",
-    )
-    .maybeSingle<VaultRowRecord>()
-
-  if (created?.id) {
-    await admin
-      .from("orders")
-      .update({ delivery_vault_id: created.id })
-      .eq("id", params.orderId)
-  }
-
-  try {
-    await notifyUser({
-      userId: params.clientId,
-      kind: "order.accepted",
-      orderId: params.orderId,
-      body: `LANARK: tu pago en garantía quedó asegurado. Tu código PIN de recepción de 4 dígitos está disponible en tu panel.`,
-    })
-  } catch (err: unknown) {
-    const reason = err instanceof Error ? err.name : "funded_notify_skipped"
-    console.warn("[delivery_vault] funded notification note:", reason)
-  }
-
-  return { pin: newPin, vaultRow: created ?? null }
+  return ensureOrderFundedEventAndPinCore(params)
 }
 
 // ============================================================================
@@ -769,12 +544,11 @@ export async function getClientReceptionCode(rawInput?: unknown) {
       }
     }
 
-    // Fetch buyer profile phone fallback
-    const { data: buyerProfile } = await supabase
-      .from("profiles")
-      .select("phone")
-      .eq("id", user.id)
-      .maybeSingle<{ phone: string | null }>()
+    // Resolve fallback buyer profile phone & auth email once outside loop
+    const buyerContact = await resolveUserNotificationContact(admin, {
+      userId: user.id,
+    })
+    const maskedEmail = maskEmail(buyerContact.email)
 
     const receipts: ClientReceptionReceipt[] = []
 
@@ -790,7 +564,7 @@ export async function getClientReceptionCode(rawInput?: unknown) {
       })
 
       let deliverySlot: DeliverySlotKind = "EXPRESS 30-45 MIN"
-      let rawPhone = buyerProfile?.phone ?? null
+      let rawPhone = buyerContact.phone
 
       if (vaultRow?.encrypted_data && vaultRow?.iv && vaultRow?.auth_tag) {
         try {
@@ -802,8 +576,9 @@ export async function getClientReceptionCode(rawInput?: unknown) {
           if (decrypted.deliverySlot) {
             deliverySlot = normalizeDeliverySlot(decrypted.deliverySlot)
           }
-          if (decrypted.phone) {
-            rawPhone = decrypted.phone
+          const vaultPhone = normalizeColombianPhone(decrypted.phone)
+          if (vaultPhone) {
+            rawPhone = vaultPhone
           }
         } catch (err: unknown) {
           const reason = err instanceof Error ? err.name : "vault_parse_fallback"
@@ -819,26 +594,36 @@ export async function getClientReceptionCode(rawInput?: unknown) {
         .limit(1)
         .maybeSingle<{ title_snapshot: string | null }>()
 
-      // Look up latest notification status for this order
+      // Look up latest notification attempt status honestly
       const { data: latestNotification } = await admin
         .from("notifications")
-        .select("status, kind")
+        .select("status, kind, channel, error, provider")
         .eq("order_id", ord.id)
         .order("created_at", { ascending: false })
         .limit(1)
-        .maybeSingle<{ status: string | null; kind: string | null }>()
+        .maybeSingle<{
+          status: string | null
+          kind: string | null
+          channel: string | null
+          error: string | null
+          provider: string | null
+        }>()
 
       const wei = safeWei(ord.total_USDM_wei ?? ord.amount_USDM_wei)
       const verified = Boolean(
         vaultRow?.reception_pin_verified_at || ord.fulfillment_status === "delivered",
       )
 
-      const notificationStatus =
-        latestNotification?.status === "dispatched" || latestNotification?.status === "sent"
-          ? "Notificación enviada al celular"
-          : ord.fulfillment_status === "dispatched" || ord.fulfillment_status === "delivered"
-            ? "Aviso de despacho registrado"
-            : "Alertas activas para tu línea +57"
+      const notificationStatus = resolveHonestDeliveryStatus(
+        latestNotification
+          ? {
+              status: latestNotification.status ?? undefined,
+              channel: latestNotification.channel,
+              error: latestNotification.error ?? undefined,
+              provider: latestNotification.provider,
+            }
+          : null,
+      )
 
       receipts.push({
         orderId: ord.id,
@@ -853,7 +638,8 @@ export async function getClientReceptionCode(rawInput?: unknown) {
         depositTxHash: ord.deposit_tx_hash ?? ord.tx_hash ?? null,
         releaseTxHash: ord.release_tx_hash ?? null,
         deliverySlot,
-        maskedPhone: rawPhone ? maskPhone(rawPhone) : "+57 *** ** 40",
+        maskedPhone: rawPhone ? maskPhone(rawPhone) : null,
+        maskedEmail,
         notificationStatus,
         pin,
         verified,
@@ -977,36 +763,12 @@ export async function dispatchOrderWithNotification(rawInput: unknown) {
       },
     })
 
-    // Resolve buyer phone in-memory only for notification (never logged in plaintext)
-    let buyerPhone: string | null = null
-    const vaultRow = await resolveVaultRowForOrder(admin, {
-      id: order.id,
-      client_id: order.client_id,
-      delivery_vault_id: order.delivery_vault_id,
+    // Resolve buyer email & phone in-memory only for notification (never logged in plaintext)
+    const buyerContact = await resolveUserNotificationContact(admin, {
+      userId: order.client_id,
+      orderId: order.id,
+      deliveryVaultId: order.delivery_vault_id,
     })
-
-    if (vaultRow?.encrypted_data && vaultRow?.iv && vaultRow?.auth_tag) {
-      try {
-        const decrypted = decryptVaultData<PlaintextDeliveryRecord>({
-          ciphertext: vaultRow.encrypted_data,
-          iv: vaultRow.iv,
-          authTag: vaultRow.auth_tag,
-        })
-        buyerPhone = decrypted.phone ?? null
-      } catch (err: unknown) {
-        const reason = err instanceof Error ? err.name : "decrypt_phone_skipped"
-        console.warn("[delivery_vault] phone lookup fallback:", reason)
-      }
-    }
-
-    if (!buyerPhone) {
-      const { data: buyerProfile } = await admin
-        .from("profiles")
-        .select("phone")
-        .eq("id", order.client_id)
-        .maybeSingle<{ phone: string | null }>()
-      buyerPhone = buyerProfile?.phone ?? null
-    }
 
     const wei = safeWei(order.total_USDM_wei ?? order.amount_USDM_wei)
     const refLabel = order.purchase_ref ?? order.id.slice(0, 8)
@@ -1014,10 +776,14 @@ export async function dispatchOrderWithNotification(rawInput: unknown) {
 
     const notifyRes = await notifyUser({
       userId: order.client_id,
-      phone: buyerPhone,
+      email: buyerContact.email,
+      phone: buyerContact.phone,
+      recipientRole: "buyer",
       kind: "order.dispatched",
+      subject: `Tu pedido ${refLabel} va en camino`,
       body: `Tu pedido ${refLabel} va en camino (${slotLabel}). Ten listo tu PIN de 4 dígitos para entregarlo al domiciliario al recibir.`,
       orderId: order.id,
+      purchaseRef: refLabel,
       amountUsdm: USDMWeiToHuman(wei),
       amountCopm: formatCopm(wei),
       amountWei: wei.toString(),
@@ -1033,7 +799,7 @@ export async function dispatchOrderWithNotification(rawInput: unknown) {
       ok: true as const,
       fulfillment_status: "dispatched" as const,
       notificationStatus: notifyRes.status,
-      maskedPhone: maskPhone(buyerPhone),
+      maskedPhone: buyerContact.phone ? maskPhone(buyerContact.phone) : null,
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Error al despachar el pedido"
@@ -1223,11 +989,21 @@ export async function verifyOrderReceptionPin(rawInput: unknown) {
     // Notify buyer of verified delivery (zero raw PII in logs)
     const wei = safeWei(order.total_USDM_wei ?? order.amount_USDM_wei)
     const refLabel = order.purchase_ref ?? order.id.slice(0, 8)
+    const buyerContact = await resolveUserNotificationContact(admin, {
+      userId: order.client_id,
+      orderId: order.id,
+      deliveryVaultId: order.delivery_vault_id,
+    })
     await notifyUser({
       userId: order.client_id,
+      email: buyerContact.email,
+      phone: buyerContact.phone,
+      recipientRole: "buyer",
       kind: "order.delivered",
+      subject: `Entrega confirmada · ${refLabel}`,
       body: `Entrega confirmada con tu PIN para el pedido ${refLabel}. Garantía lista para liquidación en Celo.`,
       orderId: order.id,
+      purchaseRef: refLabel,
       amountUsdm: USDMWeiToHuman(wei),
       amountCopm: formatCopm(wei),
       amountWei: wei.toString(),

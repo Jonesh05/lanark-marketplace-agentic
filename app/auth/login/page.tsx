@@ -40,23 +40,21 @@ export default async function LoginPage({
 
         <div className="flex flex-col gap-3">
           <h1 className="font-serif text-5xl leading-[0.95] tracking-tight text-balance">
-            Step inside the
+            Entra a tu
             <br />
-            <span className="italic text-accent">marketplace.</span>
+            <span className="italic text-accent">mercado.</span>
           </h1>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Sign in to place offers, list inventory, and let the agent settle
-            sales in USDm on Celo. Your cart and purchase history stay
-            off-chain; only the sale settlement is recorded on-chain.
+            Guarda tus productos, compra a los comercios o administra tu tienda.
+            Tu asistente te ayuda a encontrar productos y seguir tus pedidos.
           </p>
         </div>
 
         <LoginPanel initialRole={initialRole} />
 
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          By continuing you agree that signing the message proves wallet
-          ownership. We never custody your keys; sale settlement happens in
-          USDm on Celo.
+          Firmar el mensaje confirma que la billetera te pertenece.
+          Iniciar sesión no autoriza ningún pago.
         </p>
       </div>
     </main>

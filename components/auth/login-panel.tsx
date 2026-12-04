@@ -1,28 +1,30 @@
 "use client"
 
 import { useState } from "react"
+import { HumanGate } from "@/components/auth/human-gate"
 import { WalletSignIn } from "@/components/auth/wallet-sign-in"
 import type { Role } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export function LoginPanel({ initialRole }: { initialRole: Role }) {
   const [role, setRole] = useState<Role>(initialRole)
+  const [humanReady, setHumanReady] = useState(false)
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
         <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-          Step 1 — pick your side
+          Paso 1 — elige tu perfil
         </span>
         <div
           role="radiogroup"
-          aria-label="Sign in as"
+          aria-label="Ingresar como"
           className="grid grid-cols-2 gap-2 rounded-xl border border-border/60 bg-card/40 p-1"
         >
           {(
             [
-              { v: "client", label: "I'm buying" },
-              { v: "shopkeeper", label: "I'm selling" },
+              { v: "client", label: "Voy a comprar" },
+              { v: "shopkeeper", label: "Soy comercio" },
             ] as const
           ).map((opt) => (
             <button
@@ -46,13 +48,39 @@ export function LoginPanel({ initialRole }: { initialRole: Role }) {
 
       <div className="flex flex-col gap-2">
         <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-          Step 2 — connect &amp; sign
+          Paso 2 — verificación humana
         </span>
-        <WalletSignIn role={role} />
+        <HumanGate
+          requireKyc={false}
+          compact
+          onVerified={(st) => {
+            if (st.humanChecked) setHumanReady(true)
+          }}
+        />
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+          Paso 3 — conecta y confirma
+        </span>
+        <div
+          className={cn(
+            "transition-opacity",
+            !humanReady && "pointer-events-none opacity-55",
+          )}
+        >
+          <WalletSignIn role={role} />
+        </div>
+        {!humanReady && (
+          <p className="text-[11px] text-amber-300/90">
+            Completa la verificación humana rápida arriba para evitar cuentas
+            automatizadas y habilitar el ingreso.
+          </p>
+        )}
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          Use any wallet, or sign in with email/Google/X. Reown will route
-          you to the right flow. Your role is stored once on first sign-in
-          and reused on every future visit.
+          Usa MiniPay, tu correo o tu billetera preferida. Tu rol queda
+          guardado de forma segura en el primer ingreso para proteger tus compras
+          o tu tienda.
         </p>
       </div>
     </div>

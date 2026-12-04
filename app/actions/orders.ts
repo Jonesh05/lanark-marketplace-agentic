@@ -9,9 +9,10 @@ import { createClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { settlement } from "@/lib/settlement"
 import { verifyDepositOnChain } from "@/lib/settlement/escrow"
-import { CELO_CHAIN_ID, USDMWeiToHuman } from "@/lib/celo"
-import { formatCopm } from "@/lib/currency"
+import { CELO_CHAIN_ID, USDMWeiToHuman, explorerTxUrl } from "@/lib/celo"
+import { formatCopm, safeWei } from "@/lib/currency"
 import { notifyUser } from "@/lib/notify"
+import { notifyOrderParties, resolveUserNotificationContact } from "@/lib/notify/contacts"
 import {
   ensureOrderFundedEventAndPin,
   getClientReceptionCode as getClientReceptionCodeVault,
@@ -103,7 +104,7 @@ export async function confirmOrder(orderId: string, txHash?: string) {
     const { data: order, error: oerr } = await supabase
       .from("orders")
       .select(
-        "id, client_id, shopkeeper_id, status, amount_USDM_wei, total_USDM_wei, escrow_address, deposit_tx_hash, tx_hash, delivery_vault_id",
+        "id, client_id, shopkeeper_id, status, amount_USDM_wei, total_USDM_wei, escrow_address, deposit_tx_hash, tx_hash, delivery_vault_id, purchase_ref",
       )
       .eq("id", parsed.data.orderId)
       .single<OrderRecord>()
@@ -152,7 +153,36 @@ export async function confirmOrder(orderId: string, txHash?: string) {
         clientId: user.id,
         txHash: parsed.data.txHash,
         deliveryVaultId: order.delivery_vault_id,
+        emitNotification: false,
       })
+
+      try {
+        const admin = createAdminClient()
+        const ref = order.purchase_ref ?? order.id.slice(0, 8)
+        const txUrl = explorerTxUrl(parsed.data.txHash)
+        const amountUsdm = USDMWeiToHuman(orderWei)
+        const amountCopm = formatCopm(orderWei)
+        await notifyOrderParties(admin, {
+          orderId: order.id,
+          clientId: order.client_id,
+          shopkeeperId: order.shopkeeper_id,
+          deliveryVaultId: order.delivery_vault_id,
+          purchaseRef: ref,
+          amountUsdm,
+          amountCopm,
+          amountWei: orderWei.toString(),
+          escrowAddress: order.escrow_address,
+          txUrl,
+          kind: "order_paid",
+          buyerSubject: `Pago confirmado en garantía · ${ref}`,
+          buyerBody: `LANARK: confirmamos tu pago de ${amountCopm} (${amountUsdm} USDm) para el pedido ${ref}. Comprobante: ${txUrl}`,
+          shopkeeperSubject: `Pago confirmado · prepara el despacho ${ref}`,
+          shopkeeperBody: `LANARK Comercio: el comprador pagó ${amountCopm} (${amountUsdm} USDm) por el pedido ${ref}. Revisa los datos de entrega en tu panel.`,
+        })
+      } catch (notifyErr: unknown) {
+        const reason = notifyErr instanceof Error ? notifyErr.name : "notify_skipped"
+        console.warn("[confirmOrder] notification note:", reason)
+      }
 
       revalidatePath("/dashboard")
       return { ok: true as const, status: "escrowed" as const, chainId: CELO_CHAIN_ID }
@@ -369,17 +399,29 @@ export async function advanceFulfillment(
         console.warn("[advanceFulfillment] domain_events_log note:", reason)
       }
 
-      const rawWei = String(order.total_USDM_wei ?? order.amount_USDM_wei ?? "0").split(".")[0]
-      const wei = /^-?\d+$/.test(rawWei) ? BigInt(rawWei) : BigInt(0)
+      const wei = safeWei(order.total_USDM_wei ?? order.amount_USDM_wei)
       const refLabel = order.purchase_ref ?? order.id.slice(0, 8)
+      const admin = createAdminClient()
+      const buyerContact = await resolveUserNotificationContact(admin, {
+        userId: order.client_id,
+        orderId: order.id,
+        deliveryVaultId: order.delivery_vault_id,
+      })
 
       await notifyUser({
         userId: order.client_id,
+        email: buyerContact.email,
+        phone: buyerContact.phone,
+        recipientRole: "buyer",
         kind: isDelivered ? "order.delivered" : "order.dispatched",
+        subject: isDelivered
+          ? `Pedido entregado · ${refLabel}`
+          : `Tu pedido ${refLabel} fue despachado`,
         body: isDelivered
           ? `Tu pedido ${refLabel} ha sido entregado. Gracias por comprar en LANARK.`
           : `Tu pedido ${refLabel} fue despachado. Ten listo tu PIN de 4 dígitos para entregarlo al domiciliario.`,
         orderId: order.id,
+        purchaseRef: refLabel,
         amountUsdm: USDMWeiToHuman(wei),
         amountCopm: formatCopm(wei),
         amountWei: wei.toString(),

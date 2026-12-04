@@ -41,11 +41,16 @@ interface CartItemRow {
 }
 
 interface StoreRow {
+  id: string
   owner_id: string
   name?: string | null
-  store_name?: string | null
   slug?: string | null
-  prep_time_minutes?: number | null
+  country?: string | null
+  country_code?: string | null
+  city?: string | null
+  logo_url?: string | null
+  kyc_status?: string | null
+  active?: boolean | null
 }
 
 interface ProfileRow {
@@ -101,7 +106,7 @@ export default async function CartPage() {
       ? rawSavedAddress
       : profile?.city || profile?.neighborhood
         ? `${profile.neighborhood ? profile.neighborhood + ", " : ""}${profile.city ?? "Colombia"}`
-        : "Dirección registrada en perfil (Envío Express)"
+        : ""
 
   const savedPhone =
     profile?.phone?.trim() ||
@@ -109,7 +114,7 @@ export default async function CartPage() {
     profile?.whatsapp?.trim() ||
     vaultEntry?.phone?.trim() ||
     user.phone?.trim() ||
-    "Teléfono registrado en perfil"
+    ""
 
   // The buyer's persistent cart is the single open cart (one per user).
   const { data: openCart } = await supabase
@@ -188,15 +193,17 @@ export default async function CartPage() {
     if (shopIds.length > 0) {
       const { data: stores } = await supabase
         .from("stores")
-        .select("*")
+        .select(
+          "id, owner_id, name, slug, country, country_code, city, logo_url, kyc_status, active",
+        )
         .in("owner_id", shopIds)
         .eq("active", true)
         .returns<StoreRow[]>()
       for (const s of stores ?? []) {
         storeMap.set(s.owner_id, {
-          store_name: s.store_name ?? s.name ?? "Comercio Verificado",
+          store_name: s.name ?? "Comercio Verificado",
           slug: s.slug ?? null,
-          prep_time_minutes: s.prep_time_minutes ?? 30,
+          prep_time_minutes: 30,
         })
       }
     }

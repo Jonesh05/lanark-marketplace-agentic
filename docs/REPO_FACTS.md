@@ -575,3 +575,43 @@
     - If `provider === "none"` -> `status = "queued"` (L130–133).
     - Otherwise calls `sendViaProvider` -> `status = sent.ok ? "sent" : "failed"` (L135–138).
     - Always inserts an audit row into `public.notifications` via `createAdminClient()` with masked phone (`maskPhone`, L34–38) and never throws (L141–157).
+
+---
+
+## (h) Location Data Sources (`lib/location/`, `scripts/build-divipola.mjs`)
+
+> Recorded 2026-11-13. Every Colombian municipality, department, code and centroid in the repo comes from the files below; none was typed by hand. Machine-readable provenance: `lib/location/data/divipola-co.meta.json`.
+
+### 1. Sources actually opened
+
+| Datum | Source (opened) | Retrieved | Result |
+|---|---|---|---|
+| Municipalities, departments, DANE codes, centroids | DANE DIVIPOLA via datos.gov.co, dataset `gdxc-w37w`: `https://www.datos.gov.co/api/views/gdxc-w37w/rows.csv?accessType=DOWNLOAD` | 2026-11-14T01:36:27Z (`Last-Modified: Fri, 24 Jan 2025 20:44:32 GMT`) | 70,850 bytes, SHA-256 `159b4b84595a11be5bf623fdf25c6fd5c9ac8c3ed898cf7928b2b3f321b9b492`; **1,122 rows** (1,103 municipios, 18 áreas no municipalizadas, 1 isla) in **33 departments** |
+| ISO 3166-2:CO subdivision code -> name | Debian iso-codes: `https://salsa.debian.org/iso-codes-team/iso-codes/-/raw/main/data/iso_3166-2.json` | same run | 33 `CO-` rows, SHA-256 `78c90ef7fc25b5c2631aac5f089bc9ff6ec22c025c05b6ddbc087a1f1be2e46a` |
+| Cross-check of the ISO list | `https://en.wikipedia.org/wiki/ISO_3166-2:CO` and Wikidata SPARQL (`https://query.wikidata.org/sparql`, items with `P300` starting `CO-`, optional `P7325` DANE code) | 2026-11-13 | Same 33 codes. Wikidata: the `CO-DC` item carries DANE code `11001`; the `CO-SAP` item is labelled "Archipiélago de San Andrés, Providencia y Santa Catalina". Wikidata has no DANE code on the other 31 department items. |
+| Colombia bounding box (sanity fence) | OpenStreetMap Nominatim, relation 120027: `https://nominatim.openstreetmap.org/search?country=Colombia&format=jsonv2&limit=1` | 2026-11-13 | `boundingbox` `[-4.2280906, 16.0495518, -82.1243611, -66.8511118]`, stored rounded outward in `lib/location/geo-math.ts` (`COLOMBIA_BOUNDING_BOX`) |
+
+### 2. ISO 3166-2 -> DANE department mapping (33 of 33 rows attached)
+- Built by `scripts/build-divipola.mjs` by NAME, using the comparison key the runtime uses (`normalizeDepartmentName`). Full table with the rule per row: `iso3166_2.pairs` in the metadata file.
+- 31 rows: identical name ignoring accents/case (`rule: "same-name"`).
+- 2 rows joined by a generic rule (`rule: "normalized-name"`), both cross-checked against Wikidata above:
+  - `CO-DC` "Distrito Capital de Bogotá" -> `11` "BOGOTÁ, D.C." ("Distrito Capital de" / "D.C." dropped).
+  - `CO-SAP` "San Andrés, Providencia y Santa Catalina" -> `88` "ARCHIPIÉLAGO DE SAN ANDRÉS, PROVIDENCIA Y SANTA CATALINA" (prefix "Archipiélago de" dropped).
+- Rows that cannot be joined are left out and listed in the metadata (`unmatchedIso`, `departmentsWithoutIso`); the runtime then resolves the IP city without a department scope.
+
+### 3. Metropolitan areas: NOT shipped (rung disabled)
+- Opened: DNP "Áreas Metropolitanas de Colombia" map, `https://asociatividad.dnp.gov.co/media/4yecldvw/am.pdf` (`Last-Modified: Fri, 10 Dec 2021`). Its text layer lists six areas (Valledupar, Valle de Aburrá, Centro Occidente, Barranquilla, Bucaramanga, Cúcuta) with members.
+- Not usable as a dataset: (a) it is from 2021; (b) its Valle de Aburrá row reads "...Itaguí-Rionegro-Medellin" and omits Barbosa, while search-result excerpts of the area's own site (`metropol.gov.co`, Ordenanza 34 de 1980) list Barbosa and not Rionegro (the pages themselves returned HTTP 401 to a direct fetch, so this was not verified first-hand).
+- No current official consolidated list with member municipalities could be opened, so no metropolitan data is in the repo. `rankByLadder` accepts an optional `metroAreaOf` function; without it the ladder goes municipality -> department -> country -> everything.
+
+### 4. Rebuild and drift check
+- `node scripts/build-divipola.mjs` downloads both files, validates (header, 7 cells per row, 2/5-digit codes, municipality code starts with its department code, centroids inside the bounding box, no duplicate codes, 1,100-1,200 rows, 33 departments) and rewrites `lib/location/data/divipola-co.json` + `divipola-co.meta.json`. It exits 1 and writes nothing on any unexpected structure.
+- `node scripts/build-divipola.mjs --check` only compares the live CSV hash with the committed metadata (exit 0 unchanged, 2 changed).
+- `node --test test/location.test.mjs` asserts row counts against the metadata, code uniqueness, department membership and that stored display names equal the casing rule.
+
+### 5. Request inputs used for region resolution (`lib/location/region.ts`; `lib/geo.ts` re-exports it as `getRequestRegion`)
+- `lanark_region` cookie (explicit choice) -> `x-vercel-ip-city` + `x-vercel-ip-country-region` -> `x-vercel-ip-latitude` / `x-vercel-ip-longitude` (nearest centroid) -> `x-vercel-ip-country` only.
+- Shopper coordinates (IP or browser) are used in memory only: never logged, stored, or copied into the resolved region. `POST /api/geo/nearest` rejects coordinates with more than 2 decimals.
+
+### 6. Still static
+- Mexico and Peru have no official dataset wired: `REGION_CITIES.MX` / `REGION_CITIES.PE` (`lib/geo.ts`) and the MX/PE entries of `MAIN_CITIES` (`app/profile/seller/page.tsx`) remain hand-maintained short lists. `REGION_CITIES.CO` is kept exported for compatibility and is no longer used.

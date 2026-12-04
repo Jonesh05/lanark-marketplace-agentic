@@ -10,13 +10,14 @@ import {
   saveCartIntent,
   type PendingCartIntent,
 } from "@/hooks/use-cart-intent"
-import { DeferredAuthModal } from "@/components/auth/wallet-sign-in"
+import { DeferredAuthModal } from "@/components/auth/deferred-auth-modal"
 
 export interface AddToListButtonProps {
   productId: string
   productTitle?: string
   storeSlug?: string | null
   className?: string
+  label?: string
 }
 
 export default function AddToListButton({
@@ -24,6 +25,7 @@ export default function AddToListButton({
   productTitle,
   storeSlug,
   className,
+  label = "Agregar",
 }: AddToListButtonProps) {
   const [loading, setLoading] = useState(false)
   const router = useRouter()
@@ -69,17 +71,17 @@ export default function AddToListButton({
 
       if (!res.ok || !json.ok) {
         dispatchOptimisticCartDelta(-1)
-        console.error("Add to list failed", json)
         toast.error(json.error ?? copy.addToList.addFailed)
       } else {
-        toast.success("Producto agregado a tu carrito ✓")
+        toast.success("Producto agregado a tu carrito", {
+          action: { label: "Ver carrito", onClick: () => router.push("/cart") },
+        })
         // Refresh the server-rendered header badge + cart so the count is in
         // sync with what was just added (Next Router Cache otherwise lags).
         router.refresh()
       }
-    } catch (err) {
+    } catch {
       dispatchOptimisticCartDelta(-1)
-      console.error(err)
       toast.error(copy.addToList.networkError)
     } finally {
       setLoading(false)
@@ -92,13 +94,14 @@ export default function AddToListButton({
         onClick={handleAdd}
         disabled={loading}
         className={
-          "inline-flex items-center justify-center rounded border border-accent/40 bg-accent/10 px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-widest text-accent transition-colors hover:bg-accent/20 disabled:opacity-50 " +
+          "inline-flex min-h-11 items-center justify-center rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 font-sans text-sm font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 " +
           (className ?? "")
         }
-        aria-label={copy.addToList.ariaLabel}
+        aria-label={productTitle ? `Agregar ${productTitle} al carrito` : copy.addToList.ariaLabel}
+        aria-busy={loading}
         type="button"
       >
-        {loading ? "Agregando..." : "Agregar"}
+        {loading ? "Agregando…" : label}
       </button>
       <DeferredAuthModal />
     </>
@@ -112,60 +115,7 @@ export interface NegotiateButtonProps {
   className?: string
 }
 
-export function NegotiateButton({
-  productId,
-  productTitle,
-  storeSlug,
-  className,
-}: NegotiateButtonProps) {
-  const [checking, setChecking] = useState(false)
-  const router = useRouter()
-
-  async function handleNegotiate(e: React.MouseEvent<HTMLButtonElement>) {
-    e.stopPropagation()
-    if (checking) return
-    setChecking(true)
-    try {
-      const res = await fetch("/api/shopping-list", {
-        method: "GET",
-      })
-      if (res.status === 401) {
-        const intent: PendingCartIntent = {
-          action: "negotiate",
-          productId,
-          productTitle,
-          quantity: 1,
-          storeSlug: storeSlug ?? null,
-          timestamp: Date.now(),
-        }
-        saveCartIntent(intent)
-        window.dispatchEvent(
-          new CustomEvent<PendingCartIntent>(OPEN_AUTH_MODAL_EVENT, {
-            detail: intent,
-          }),
-        )
-        return
-      }
-      router.push(`/marketplace/${productId}?negotiate=1`)
-    } catch {
-      router.push(`/marketplace/${productId}?negotiate=1`)
-    } finally {
-      setChecking(false)
-    }
-  }
-
-  return (
-    <button
-      onClick={handleNegotiate}
-      disabled={checking}
-      className={
-        "inline-flex items-center justify-center rounded border border-border/50 bg-card/30 px-2 py-1 font-mono text-[10px] uppercase tracking-widest text-foreground/90 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50 " +
-        (className ?? "")
-      }
-      aria-label={`Negociar ${productTitle ?? "producto"}`}
-      type="button"
-    >
-      {checking ? "..." : "Negociar"}
-    </button>
-  )
+/** @deprecated Buyer negotiations are disabled; keep imports compatible. */
+export function NegotiateButton(_props: NegotiateButtonProps) {
+  return null
 }

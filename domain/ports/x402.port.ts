@@ -1,14 +1,18 @@
-import type { Address, Hex } from "viem"
+import type { EvmAddress, HexString } from "@/domain/value-objects/chain-primitives"
 
 export interface X402PaymentAccept {
+  scheme?: "exact" | "escrow"
   network: string
   chainId: number
-  tokenAddress: Address
+  tokenAddress: EvmAddress
   symbol: string
   decimals: number
   amountWei: string
-  payeeAddress: Address
-  escrowAddress?: Address
+  payeeAddress: EvmAddress
+  escrowAddress?: EvmAddress
+  feeCurrency?: EvmAddress
+  facilitatorUrl?: string
+  minipayAddCashUrl?: string
 }
 
 export interface X402PaymentSpec {
@@ -23,11 +27,11 @@ export interface X402Port {
   generateChallenge(
     orderId: string,
     amountWei: bigint,
-    escrowAddress: Address,
+    escrowAddress: EvmAddress,
   ): X402PaymentSpec
 
   verifyPaymentProof(
     orderId: string,
     paymentHeader: string,
-  ): Promise<{ valid: boolean; txHash?: Hex; error?: string }>
+  ): Promise<{ valid: boolean; txHash?: HexString; error?: string }>
 }

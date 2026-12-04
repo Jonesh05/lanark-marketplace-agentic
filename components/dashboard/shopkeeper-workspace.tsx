@@ -1,38 +1,28 @@
 "use client"
 
-import React, { useState, useMemo } from "react"
+import React, { useMemo, useState } from "react"
 import Link from "next/link"
 import { toast } from "sonner"
-import {
-  Wallet,
-  PackageCheck,
-  Boxes,
-  Handshake,
-  Users,
-  Sparkles,
-  ExternalLink,
-  Search,
-  Copy,
-  Check,
-  AlertTriangle,
-  ArrowRight,
-  Store as StoreIcon,
-  Link2,
-  CheckCircle2,
-} from "lucide-react"
+import { ArrowRight, Check, Copy, ExternalLink, Search } from "lucide-react"
 import type { Product, Offer, Order, OrderItem, Profile, Store } from "@/lib/types"
-import type { SellerMetrics } from "@/lib/metrics/seller"
+import type { MoneyBucket, SellerMetrics } from "@/lib/metrics/seller"
+import {
+  buildRollupsFromOrders,
+  formatCopCurrency,
+  type SalesPeriodRollups,
+  type SalesRollupGranularity,
+} from "@/lib/metrics/daily-store-metrics"
 import { formatPrice, shortAddress } from "@/lib/format"
 import { USDMWeiToHuman, SETTLEMENT_SYMBOL, explorerTxUrl } from "@/lib/celo"
 import { formatCopm } from "@/lib/currency"
-import { productUSDM } from "@/lib/pricing"
 import { NewProductDialog } from "@/components/dashboard/new-product-dialog"
-import { OfferDecisionButtons } from "@/components/dashboard/offer-decision"
+import { ImportCatalogDialog } from "@/components/dashboard/import-catalog-dialog"
 import { EditProductDialog } from "@/components/dashboard/edit-product-dialog"
 import { ProductActions } from "@/components/dashboard/product-actions"
 import { OrderFulfillmentActions } from "@/components/dashboard/order-fulfillment"
 import { ReleaseOrderButton } from "@/components/dashboard/settle-order"
 import { OrderDeliveryDrawer } from "@/components/dashboard/order-delivery-drawer"
+import { SalesSeriesChart } from "@/components/dashboard/sales-series-chart"
 import {
   BiCopilot,
   type BiProductMargin,
@@ -41,7 +31,6 @@ import {
 } from "@/components/dashboard/bi-copilot"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { LanarkMonolith3D } from "@/components/lanark-monolith-3d"
 
 export interface ShopkeeperOfferWithProduct extends Offer {
   products?: {
@@ -61,1294 +50,521 @@ export interface ShopkeeperWorkspaceProps {
   orders: Order[]
   orderItems: OrderItem[]
   metrics: SellerMetrics
+  salesRollups?: SalesPeriodRollups
   biProducts: BiProductMargin[]
   biVelocity: BiStockVelocityItem[]
   biFunnel: BiSettlementFunnel
 }
 
-type WorkspaceTab =
-  | "caja"
-  | "pedidos"
-  | "inventario"
-  | "negociaciones"
-  | "clientes"
-  | "copiloto"
-
-type OrderFilter = "activos" | "por_aprobar" | "en_camino" | "historial"
+type WorkspaceTab = "caja" | "pedidos" | "inventario" | "clientes" | "copiloto"
+type OrderFilter =
+  | "activos"
+  | "por_aprobar"
+  | "en_camino"
+  | "liquidadas"
+  | "preinscritas"
+  | "historial"
 type InventoryFilter = "todos" | "activos" | "critico" | "sin_movimiento" | "pausados"
 
 const FULFILLMENT_LABEL: Record<string, string> = {
-  pending_review: "por aprobar",
-  accepted: "aceptada",
-  preparing: "en preparación",
-  dispatched: "despachada",
-  delivered: "entregada",
-  rejected: "rechazada",
-  cancelled: "cancelada",
+  pending_review: "Por aprobar", accepted: "Aceptado", preparing: "En preparación",
+  dispatched: "Despachado", delivered: "Entregado", rejected: "Rechazado", cancelled: "Cancelado",
 }
-
-const FULFILLMENT_TONE: Record<string, string> = {
-  pending_review: "border-amber-500/40 text-amber-400",
-  accepted: "border-accent/40 text-accent",
-  preparing: "border-accent/40 text-accent",
-  dispatched: "border-sky-500/40 text-sky-400",
-  delivered: "border-emerald-500/40 text-emerald-400",
-  rejected: "border-destructive/40 text-destructive",
-  cancelled: "border-destructive/40 text-destructive",
-}
-
 const PAYMENT_LABEL: Record<string, string> = {
-  preinscribed: "por autorizar",
-  pending: "pago pendiente",
-  awaiting_settlement: "por pagar",
-  escrowed: "pagada (garantía)",
-  submitted: "enviada",
-  settled: "pagada",
-  confirmed: "pagada",
-  failed: "fallida",
-  disputed: "en disputa",
-  cancelled: "cancelada",
+  preinscribed: "Por autorizar", pending: "Pago pendiente", awaiting_settlement: "Por pagar",
+  escrowed: "En garantía", submitted: "Pago enviado", settled: "Recibido",
+  confirmed: "En garantía", failed: "Fallido", disputed: "En disputa", cancelled: "Cancelado",
 }
-
-const ACTIVE_FULFILLMENT = new Set([
-  "pending_review",
-  "accepted",
-  "preparing",
-  "dispatched",
-])
-
-const SALE_STATUSES = new Set([
-  "pending",
-  "submitted",
-  "escrowed",
-  "awaiting_settlement",
-  "settled",
-  "confirmed",
-])
-
-function safeWei(value: string | number | bigint | null | undefined): bigint {
-  if (value === null || value === undefined || value === "") return BigInt(0)
-  if (typeof value === "bigint") return value
-  const raw = String(value).split(".")[0].replace(/[^0-9-]/g, "")
-  if (!raw || raw === "-") return BigInt(0)
-  try {
-    return BigInt(raw)
-  } catch {
-    return BigInt(0)
-  }
-}
+const ACTIVE_FULFILLMENT = new Set(["pending_review", "accepted", "preparing", "dispatched"])
+const TABS: { id: WorkspaceTab; label: string }[] = [
+  { id: "caja", label: "Diario" }, { id: "pedidos", label: "Pedidos" },
+  { id: "inventario", label: "Inventario" }, { id: "clientes", label: "Clientes" },
+  { id: "copiloto", label: "Análisis" },
+]
 
 export function ShopkeeperWorkspace({
-  profile,
-  store,
-  products,
-  offers,
-  orders,
-  orderItems,
-  metrics,
-  biProducts,
-  biVelocity,
-  biFunnel,
+  profile, store, products, offers, orders, orderItems, metrics, salesRollups, biProducts, biVelocity, biFunnel,
 }: ShopkeeperWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("caja")
   const [orderFilter, setOrderFilter] = useState<OrderFilter>("activos")
+  const [rollupGranularity, setRollupGranularity] = useState<SalesRollupGranularity>("daily")
   const [inventoryFilter, setInventoryFilter] = useState<InventoryFilter>("todos")
   const [inventorySearch, setInventorySearch] = useState("")
   const [copiedStoreLink, setCopiedStoreLink] = useState(false)
-  const [copiedPayboxEndpoint, setCopiedPayboxEndpoint] = useState(false)
-
+  const unavailable = metrics.dataStatus === "error"
+  const partial = metrics.dataStatus === "partial"
   const live = products.filter((p) => p.active).length
-  const pausedCount = products.filter((p) => !p.active).length
-  const pendingOffers = offers.filter((o) => o.status === "pending").length
-
+  const lowStock = products.filter((p) => p.active && p.stock <= 5)
+  const activeOrders = orders.filter((o) => ACTIVE_FULFILLMENT.has(o.fulfillment_status ?? "pending_review"))
+  const reviewOrders = activeOrders.filter((o) => (o.fulfillment_status ?? "pending_review") === "pending_review")
+  const inTransit = activeOrders.filter((o) => o.fulfillment_status !== "pending_review" && o.fulfillment_status != null)
+  const verifiedSettledOrders = orders.filter((o) => o.status === "settled" || o.status === "confirmed")
+  const preinscribedOrders = orders.filter((o) => o.status === "preinscribed")
+  const resolvedRollups = useMemo(
+    () => salesRollups ?? buildRollupsFromOrders(orders),
+    [salesRollups, orders],
+  )
+  const activeRollupTotals = resolvedRollups.totals[rollupGranularity]
+  const activeRollupBuckets = resolvedRollups[rollupGranularity]
   const titleByOrder = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const it of orderItems) {
-      if (!map.has(it.order_id)) map.set(it.order_id, it.title_snapshot)
-    }
-    return map
+    const titles = new Map<string, string>()
+    for (const item of orderItems) if (!titles.has(item.order_id)) titles.set(item.order_id, item.title_snapshot)
+    return titles
   }, [orderItems])
-
-  const productById = useMemo(() => {
-    const map = new Map<string, Product>()
-    for (const p of products) {
-      map.set(p.id, p)
-    }
-    return map
-  }, [products])
-
-  const activeOrders = useMemo(
-    () =>
-      orders.filter((o) =>
-        ACTIVE_FULFILLMENT.has(o.fulfillment_status ?? "pending_review"),
-      ),
-    [orders],
-  )
-
-  const toReview = useMemo(
-    () =>
-      activeOrders.filter(
-        (o) => (o.fulfillment_status ?? "pending_review") === "pending_review",
-      ).length,
-    [activeOrders],
-  )
-
-  const inTransitCount = useMemo(
-    () =>
-      orders.filter((o) => {
-        const f = o.fulfillment_status ?? "pending_review"
-        return f === "accepted" || f === "preparing" || f === "dispatched"
-      }).length,
-    [orders],
-  )
-
-  const filteredOrders = useMemo(() => {
-    if (orderFilter === "activos") return activeOrders
-    if (orderFilter === "por_aprobar") {
-      return orders.filter(
-        (o) => (o.fulfillment_status ?? "pending_review") === "pending_review",
-      )
-    }
-    if (orderFilter === "en_camino") {
-      return orders.filter((o) => {
-        const f = o.fulfillment_status ?? "pending_review"
-        return f === "accepted" || f === "preparing" || f === "dispatched"
+  const filteredOrders = orderFilter === "activos" ? activeOrders
+    : orderFilter === "por_aprobar" ? reviewOrders
+      : orderFilter === "en_camino" ? inTransit
+        : orderFilter === "liquidadas" ? verifiedSettledOrders
+          : orderFilter === "preinscritas" ? preinscribedOrders
+            : orders
+  const noMovementIds = new Set(metrics.noMovement.map((p) => p.id))
+  const filteredProducts = products.filter((p) => {
+    if (inventoryFilter === "activos" && !p.active) return false
+    if (inventoryFilter === "pausados" && p.active) return false
+    if (inventoryFilter === "critico" && (!p.active || p.stock > 5)) return false
+    if (inventoryFilter === "sin_movimiento" && !noMovementIds.has(p.id)) return false
+    return `${p.title} ${p.category ?? ""}`.toLowerCase().includes(inventorySearch.trim().toLowerCase())
+  })
+  const customers = useMemo(() => {
+    const result = new Map<string, { count: number; last: string }>()
+    for (const order of orders) {
+      if (!order.client_id) continue
+      const previous = result.get(order.client_id)
+      result.set(order.client_id, {
+        count: (previous?.count ?? 0) + 1,
+        last: previous && previous.last > order.created_at ? previous.last : order.created_at,
       })
     }
-    return orders
-  }, [orders, activeOrders, orderFilter])
-
-  const noMovementIds = useMemo(
-    () => new Set(metrics.noMovement.map((p) => p.id)),
-    [metrics.noMovement],
-  )
-  const criticalIds = useMemo(
-    () => new Set(metrics.criticalInventory.map((p) => p.id)),
-    [metrics.criticalInventory],
-  )
-
-  const filteredProducts = useMemo(() => {
-    const q = inventorySearch.trim().toLowerCase()
-    return products.filter((p) => {
-      if (inventoryFilter === "activos" && !p.active) return false
-      if (inventoryFilter === "pausados" && p.active) return false
-      if (inventoryFilter === "critico" && !criticalIds.has(p.id)) return false
-      if (inventoryFilter === "sin_movimiento" && !noMovementIds.has(p.id)) return false
-
-      if (!q) return true
-      const titleMatch = p.title.toLowerCase().includes(q)
-      const catMatch = (p.category ?? "").toLowerCase().includes(q)
-      return titleMatch || catMatch
-    })
-  }, [products, inventoryFilter, inventorySearch, criticalIds, noMovementIds])
-
-  const customerList = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        clientId: string
-        ordersCount: number
-        spentWei: bigint
-        lastOrderAt: string
-      }
-    >()
-
-    for (const o of orders) {
-      if (!o.client_id) continue
-      const existing = map.get(o.client_id) ?? {
-        clientId: o.client_id,
-        ordersCount: 0,
-        spentWei: BigInt(0),
-        lastOrderAt: o.created_at,
-      }
-      existing.ordersCount += 1
-      if (SALE_STATUSES.has(o.status)) {
-        existing.spentWei += safeWei(o.total_USDM_wei ?? o.amount_USDM_wei)
-      }
-      if (o.created_at > existing.lastOrderAt) {
-        existing.lastOrderAt = o.created_at
-      }
-      map.set(o.client_id, existing)
-    }
-
-    return [...map.values()].sort((a, b) => {
-      const diff = b.spentWei - a.spentWei
-      return diff > BigInt(0) ? 1 : diff < BigInt(0) ? -1 : b.ordersCount - a.ordersCount
-    })
+    return [...result.entries()].sort((a, b) => b[1].last.localeCompare(a[1].last))
   }, [orders])
+  const storeName = store?.name?.trim() || profile?.display_name?.trim() || "Tu comercio"
 
-  function copyStoreLink() {
-    if (typeof window === "undefined") return
-    const slugPath = store?.slug ? `/store/${store.slug}` : "/dashboard"
-    const url = `${window.location.origin}${slugPath}`
-    navigator.clipboard
-      .writeText(url)
-      .then(() => {
-        setCopiedStoreLink(true)
-        toast.success("Enlace de tu comercio copiado")
-        setTimeout(() => setCopiedStoreLink(false), 2500)
-      })
-      .catch(() => toast.error("No se pudo copiar el enlace"))
+  function showOrders(filter: OrderFilter) {
+    setOrderFilter(filter)
+    setActiveTab("pedidos")
   }
-
-  function copyPayBoxEndpoint() {
-    if (typeof window === "undefined") return
-    const firstOrder = orders[0]?.id
-    const path = firstOrder
-      ? `/api/x402/settle?orderId=${firstOrder}`
-      : `/api/x402/settle?orderId=ID_DEL_PEDIDO`
-    const url = `${window.location.origin}${path}`
-    navigator.clipboard
-      .writeText(url)
-      .then(() => {
-        setCopiedPayboxEndpoint(true)
-        toast.success("Link de cobro PayBox copiado")
-        setTimeout(() => setCopiedPayboxEndpoint(false), 2500)
-      })
-      .catch(() => toast.error("No se pudo copiar el enlace"))
+  function showInventory(filter: InventoryFilter) {
+    setInventoryFilter(filter)
+    setActiveTab("inventario")
   }
-
-  const resolvedStoreName =
-    (store?.name && store.name.trim().toLowerCase() !== "tienda"
-      ? store.name.trim()
-      : null) ??
-    (profile?.display_name &&
-    profile.display_name.trim().toLowerCase() !== "tienda"
-      ? profile.display_name.trim()
-      : null) ??
-    "Comercio Verificado"
-
-  const storeRubroLabel =
-    store?.business_rubro?.trim() ||
-    store?.business_category?.trim() ||
-    null
-
-  const storeLocationLabel = store?.city?.trim()
-    ? `${store.city.trim()}${store?.neighborhood?.trim() ? ` (${store.neighborhood.trim()})` : ""} · ${(store?.country ?? "CO").toUpperCase()}`
-    : `País: ${(store?.country ?? "CO").toUpperCase()}`
-
-  const storePrepLabel =
-    store?.prep_time_minutes === 45
-      ? "Estándar 45-60 min"
-      : store?.prep_time_minutes === 180
-        ? "Mismo día"
-        : "Express 20-35 min"
+  async function copyStoreLink() {
+    if (!store?.slug) return
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/store/${store.slug}`)
+      setCopiedStoreLink(true)
+      toast.success("Enlace de tu comercio copiado")
+      setTimeout(() => setCopiedStoreLink(false), 2500)
+    } catch {
+      toast.error("No se pudo copiar el enlace. Abre tu tienda para compartir su dirección.")
+    }
+  }
 
   return (
-    <main className="mx-auto flex max-w-6xl flex-col gap-8 px-4 py-10">
-      {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-6 border-b border-border/60 pb-6">
-        <div className="flex items-center gap-5">
-          <div className="hidden sm:flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border border-border/80 bg-card/60 p-1">
-            {store?.logo_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={store.logo_url}
-                alt={resolvedStoreName}
-                className="h-full w-full rounded-xl object-cover"
-              />
-            ) : (
-              <LanarkMonolith3D size={56} showBadge={false} />
-            )}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Comercio · {shortAddress(profile?.primary_address)}
-              </span>
-              <span className="rounded bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-emerald-400">
-                Comercio Activo
-              </span>
-              {storeRubroLabel && (
-                <span className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-accent">
-                  {storeRubroLabel}
-                </span>
-              )}
-              <span className="rounded border border-border/60 bg-muted/40 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                {storeLocationLabel}
-              </span>
-              <span className="rounded border border-border/70 bg-card px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-foreground">
-                ⏱ {storePrepLabel}
-              </span>
-            </div>
-            <h1 className="font-serif text-3xl font-medium tracking-tight text-foreground sm:text-4xl">
-              {resolvedStoreName}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2">
-              {store?.slug ? (
-                <>
-                  <Link
-                    href={`/store/${store.slug}`}
-                    className="inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-widest text-accent hover:underline"
-                  >
-                    <StoreIcon className="h-3 w-3" />
-                    <span>Ver {resolvedStoreName} ↗</span>
-                    <ExternalLink className="h-2.5 w-2.5" />
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={copyStoreLink}
-                    className="inline-flex items-center gap-1 rounded border border-border/60 bg-card/50 px-2 py-0.5 font-mono text-[10px] text-muted-foreground transition hover:border-accent/40 hover:text-foreground"
-                  >
-                    {copiedStoreLink ? (
-                      <Check className="h-2.5 w-2.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-2.5 w-2.5" />
-                    )}
-                    <span>{copiedStoreLink ? "Copiado" : "Copiar link"}</span>
-                  </button>
-                </>
-              ) : null}
-              <Link
-                href="/profile/seller"
-                className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground hover:text-accent hover:underline"
-              >
-                Configurar perfil & rubro comercial →
-              </Link>
-            </div>
-          </div>
+    <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 font-sans text-foreground sm:px-8 sm:py-12 [&_button]:min-h-11 [&_button]:min-w-11">
+      <header className="flex flex-wrap items-end justify-between gap-6">
+        <div>
+          <p className="mb-3 font-mono text-xs uppercase tracking-[0.2em] text-accent">LANARK / Tu comercio</p>
+          <h1 className="font-serif text-4xl tracking-tight sm:text-5xl">{storeName}</h1>
+          <p className="mt-3 text-sm text-muted-foreground">Pedidos, inventario y dinero. Cada cosa en su momento.</p>
         </div>
-        <div className="flex items-center gap-2.5">
-          <Button asChild variant="outline">
-            <Link href="/profile/seller">Perfil Comercial</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link href="/app">Abrir Chat</Link>
-          </Button>
-          <NewProductDialog />
+        <div className="flex flex-wrap items-center gap-3">
+          {store?.slug && <Link href={`/store/${store.slug}`} className="inline-flex min-h-11 items-center gap-2 text-sm text-accent hover:underline">Ver tienda <ExternalLink className="h-4 w-4" /></Link>}
+          <Button asChild variant="outline" className="min-h-11 text-sm"><Link href="/profile/seller">Configurar comercio</Link></Button>
+          <Button asChild variant="outline" className="min-h-11 text-sm"><Link href="/app">Abrir chat</Link></Button>
         </div>
       </header>
 
-      {/* 6-Module Operational Navigation Bar */}
-      <nav
-        aria-label="Módulos del sistema operativo comercial"
-        className="flex flex-wrap gap-1.5 rounded-2xl border border-border/70 bg-card/40 p-1.5"
-      >
-        <WorkspaceTabButton
-          active={activeTab === "caja"}
-          onClick={() => setActiveTab("caja")}
-          icon={Wallet}
-          label="Caja & Resumen"
-        />
-        <WorkspaceTabButton
-          active={activeTab === "pedidos"}
-          onClick={() => setActiveTab("pedidos")}
-          icon={PackageCheck}
-          label="Pedidos & Despachos"
-          badge={toReview > 0 ? toReview : activeOrders.length > 0 ? activeOrders.length : undefined}
-          badgeTone={toReview > 0 ? "amber" : "accent"}
-        />
-        <WorkspaceTabButton
-          active={activeTab === "inventario"}
-          onClick={() => setActiveTab("inventario")}
-          icon={Boxes}
-          label="Inventario & Catálogo"
-          badge={metrics.criticalInventory.length > 0 ? metrics.criticalInventory.length : undefined}
-          badgeTone="amber"
-        />
-        <WorkspaceTabButton
-          active={activeTab === "negociaciones"}
-          onClick={() => setActiveTab("negociaciones")}
-          icon={Handshake}
-          label="Negociaciones"
-          badge={pendingOffers > 0 ? pendingOffers : undefined}
-          badgeTone="accent"
-        />
-        <WorkspaceTabButton
-          active={activeTab === "clientes"}
-          onClick={() => setActiveTab("clientes")}
-          icon={Users}
-          label="Clientes & PayBox"
-          badge={customerList.length > 0 ? customerList.length : undefined}
-        />
-        <WorkspaceTabButton
-          active={activeTab === "copiloto"}
-          onClick={() => setActiveTab("copiloto")}
-          icon={Sparkles}
-          label="Copiloto de Negocio"
-        />
+      <nav aria-label="Secciones del comercio" className="flex gap-1 overflow-x-auto border-b border-border">
+        {TABS.map((tab) => (
+          <button key={tab.id} type="button" aria-current={activeTab === tab.id ? "page" : undefined}
+            onClick={() => setActiveTab(tab.id)}
+            className={`shrink-0 border-b-2 px-4 py-3 text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${activeTab === tab.id ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+            {tab.label}
+            {tab.id === "pedidos" && reviewOrders.length > 0 && <span className="ml-2 text-accent">{reviewOrders.length}</span>}
+          </button>
+        ))}
       </nav>
 
-      {/* =====================================================================
-          TAB 1: CAJA & RESUMEN (Libro Diario)
-      ===================================================================== */}
+      {(unavailable || partial) && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-amber-400 bg-amber-400/5 p-4 text-sm">
+          <p>{unavailable
+            ? "No pudimos cargar todos los datos. Las cifras no están disponibles; los registros visibles pueden estar incompletos."
+            : "Vista parcial: estas cifras corresponden solo a los registros cargados, no a todo tu historial."}</p>
+          <Button variant="outline" onClick={() => window.location.reload()}>Volver a cargar</Button>
+        </div>
+      )}
+
       {activeTab === "caja" && (
-        <div className="flex flex-col gap-8">
-          {/* Primary KPIs */}
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <Stat
-              label={`Ventas Acumuladas (${SETTLEMENT_SYMBOL})`}
-              value={USDMWeiToHuman(metrics.revenueWei)}
-              sub={formatCopm(metrics.revenueWei)}
-              mono
-            />
-            <Stat
-              label="Ventas de Hoy"
-              value={`${metrics.salesTodayCount}`}
-              sub={`${USDMWeiToHuman(metrics.salesTodayWei)} ${SETTLEMENT_SYMBOL}`}
-              accent
-            />
-            <Stat
-              label="Ventas 7 Días"
-              value={`${metrics.salesWeekCount}`}
-              sub={`${USDMWeiToHuman(metrics.salesWeekWei)} ${SETTLEMENT_SYMBOL}`}
-            />
-            <Stat
-              label="Ticket Promedio"
-              value={USDMWeiToHuman(metrics.avgTicketWei)}
-              sub={formatCopm(metrics.avgTicketWei)}
-              mono
-            />
-            <Stat
-              label="Conversión de Pedidos"
-              value={`${metrics.ordersSale}`}
-              sub={`de ${metrics.ordersTotal} · ${metrics.conversionPct}% conv.`}
-            />
-            <Stat
-              label="Clientes Activos"
-              value={`${metrics.recurringCustomers + metrics.newCustomers}`}
-              sub={`${metrics.recurringCustomers} recurrentes · ${metrics.newCustomers} nuevos`}
-            />
+        <div className="space-y-12">
+          <section aria-labelledby="daybook-title" className="grid gap-8 border-b border-border pb-10 lg:grid-cols-[1.3fr_1fr]">
+            <div>
+              <h2 id="daybook-title" className="font-serif text-3xl">El diario de tu comercio</h2>
+              <p className="mt-6 text-sm text-muted-foreground">Ventas pagadas por clientes · Hoy{metrics.todayKey ? `, ${metrics.todayKey}` : ""}</p>
+              <p className="mt-2 break-words text-4xl font-medium tracking-tight tabular-nums sm:text-6xl">
+                {unavailable ? "No disponible" : formatCopm(metrics.salesTodayWei)}
+              </p>
+              {!unavailable && <p className="mt-3 text-base tabular-nums text-muted-foreground">{USDMWeiToHuman(metrics.salesTodayWei)} {SETTLEMENT_SYMBOL} · {metrics.salesTodayCount} {metrics.salesTodayCount === 1 ? "pedido pagado" : "pedidos pagados"}</p>}
+              <p className="mt-5 max-w-lg text-sm leading-relaxed text-muted-foreground">Incluye pagos en garantía y recibidos, agrupados por la fecha de creación del pedido. No equivale al dinero liberado a tu comercio. {metrics.timeZone ? `Horario: ${metrics.timeZone}.` : "Zona horaria no disponible."}</p>
+            </div>
+            <dl className="self-end divide-y divide-border text-sm">
+              <SummaryRow label="Ayer" value={unavailable || !metrics.yesterday ? "No disponible" : formatCopm(metrics.yesterday.wei)} />
+              <SummaryRow label="Últimos 7 días, incluido hoy" value={unavailable ? "No disponible" : formatCopm(metrics.salesWeekWei)} />
+              <SummaryRow label="Esta semana · desde el lunes" value={unavailable || !metrics.weekToDate ? "No disponible" : formatCopm(metrics.weekToDate.wei)} />
+              <SummaryRow label="Semana anterior · mismos días" value={unavailable || !metrics.prevWeekToDate ? "No disponible" : formatCopm(metrics.prevWeekToDate.wei)} />
+            </dl>
           </section>
 
-          {/* Centro de Acción Inmediata */}
-          <section className="flex flex-col gap-3 rounded-2xl border border-border/70 bg-card/50 p-5">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-                Centro de Acción Inmediata
-              </span>
-              <span className="font-mono text-[11px] text-accent">
-                {live} productos publicados
-              </span>
+          <section aria-labelledby="money-title">
+            <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
+              <h2 id="money-title" className="font-serif text-2xl">Dónde está tu dinero</h2>
+              <span className="text-sm text-muted-foreground">Estado actual · pedidos cargados</span>
+            </div>
+            <ol className="flex overflow-x-auto border-y border-border py-6">
+              <MoneyStage number="01" label="Por cobrar" bucket={unavailable ? undefined : metrics.pendingCollect} note="El cliente aún no ha pagado." />
+              <MoneyStage number="02" label="En garantía" bucket={unavailable ? undefined : metrics.inGuarantee} note="Pagado; pendiente de liberación." />
+              <MoneyStage number="03" label="Recibido" bucket={unavailable ? undefined : metrics.received} note="Liberación registrada al comercio." received />
+            </ol>
+          </section>
+
+          <section aria-labelledby="rollups-title" className="space-y-6 border-b border-border pb-10">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2 id="rollups-title" className="font-serif text-2xl">Ventas liquidadas por periodo</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Solo ventas liquidadas verificadas · tarifa protocolo {(resolvedRollups.feeBps / 100).toFixed(0)}% ({resolvedRollups.feeBps} bps) ·{" "}
+                  {resolvedRollups.source === "postgres_metrics" ? "Libro incremental PostgreSQL" : "Consolidado de pedidos"}
+                </p>
+              </div>
+              <div role="group" aria-label="Periodicidad de ventas liquidadas" className="flex flex-wrap gap-2">
+                {([
+                  ["daily", "Diario"],
+                  ["weekly", "Semanal"],
+                  ["monthly", "Mensual"],
+                ] as [SalesRollupGranularity, string][]).map(([key, label]) => (
+                  <FilterButton
+                    key={key}
+                    active={rollupGranularity === key}
+                    onClick={() => setRollupGranularity(key)}
+                    label={label}
+                  />
+                ))}
+              </div>
             </div>
 
-            {toReview === 0 && pendingOffers === 0 && metrics.criticalInventory.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-sm">
-                <div className="flex items-center gap-2.5">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  <span className="text-foreground">
-                    Tu operación está al día: no tienes pedidos pendientes por aprobar, ofertas sin responder ni alertas de agotados.
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setActiveTab("pedidos")}
-                    className="h-8 font-mono text-xs"
-                  >
-                    Ver pedidos ({activeOrders.length})
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setActiveTab("clientes")}
-                    className="h-8 font-mono text-xs"
-                  >
-                    Compartir links PayBox
-                  </Button>
-                </div>
+            <dl className="grid gap-6 border-y border-border py-6 sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <dt className="text-xs uppercase tracking-wider text-muted-foreground">Ventas brutas COP</dt>
+                <dd className="mt-2 text-2xl font-medium tabular-nums">
+                  {unavailable ? "No disponible" : formatCopCurrency(activeRollupTotals.grossCop)}
+                </dd>
               </div>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div
-                  className={
-                    "flex flex-col justify-between gap-3 rounded-xl border p-4 " +
-                    (toReview > 0
-                      ? "border-amber-500/40 bg-amber-500/5"
-                      : "border-border/60 bg-card/30")
-                  }
-                >
-                  <div>
-                    <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                      Pedidos por aprobar
-                    </span>
-                    <div className="mt-1 font-serif text-2xl font-medium text-foreground">
-                      {toReview} {toReview === 1 ? "pedido" : "pedidos"}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Revisa datos de entrega y confirma preparación.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={toReview > 0 ? "default" : "outline"}
-                    onClick={() => {
-                      setOrderFilter("por_aprobar")
-                      setActiveTab("pedidos")
-                    }}
-                    className="w-full justify-between font-mono text-xs"
-                  >
-                    <span>Ir a Pedidos</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-
-                <div
-                  className={
-                    "flex flex-col justify-between gap-3 rounded-xl border p-4 " +
-                    (pendingOffers > 0
-                      ? "border-accent/40 bg-accent/5"
-                      : "border-border/60 bg-card/30")
-                  }
-                >
-                  <div>
-                    <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                      Ofertas de clientes
-                    </span>
-                    <div className="mt-1 font-serif text-2xl font-medium text-foreground">
-                      {pendingOffers} {pendingOffers === 1 ? "oferta" : "ofertas"}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Contraofertas dentro de tu banda comercial.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={pendingOffers > 0 ? "default" : "outline"}
-                    onClick={() => setActiveTab("negociaciones")}
-                    className="w-full justify-between font-mono text-xs"
-                  >
-                    <span>Responder Ofertas</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-
-                <div
-                  className={
-                    "flex flex-col justify-between gap-3 rounded-xl border p-4 " +
-                    (metrics.criticalInventory.length > 0
-                      ? "border-amber-500/40 bg-amber-500/5"
-                      : "border-border/60 bg-card/30")
-                  }
-                >
-                  <div>
-                    <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                      Stock crítico
-                    </span>
-                    <div className="mt-1 font-serif text-2xl font-medium text-foreground">
-                      {metrics.criticalInventory.length}{" "}
-                      {metrics.criticalInventory.length === 1 ? "producto" : "productos"}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Referencias con 5 unidades o menos disponibles.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={metrics.criticalInventory.length > 0 ? "default" : "outline"}
-                    onClick={() => {
-                      setInventoryFilter("critico")
-                      setActiveTab("inventario")
-                    }}
-                    className="w-full justify-between font-mono text-xs"
-                  >
-                    <span>Ajustar Stock</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wider text-muted-foreground">Tarifa protocolo (1%)</dt>
+                <dd className="mt-2 text-2xl font-medium tabular-nums text-muted-foreground">
+                  {unavailable ? "No disponible" : formatCopCurrency(activeRollupTotals.protocolFeeCop)}
+                </dd>
               </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wider text-muted-foreground">Ventas netas comercio</dt>
+                <dd className="mt-2 text-2xl font-medium tabular-nums text-accent">
+                  {unavailable ? "No disponible" : formatCopCurrency(activeRollupTotals.sellerNetCop)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wider text-muted-foreground">Órdenes liquidadas</dt>
+                <dd className="mt-2 text-2xl font-medium tabular-nums">
+                  {unavailable ? "—" : activeRollupTotals.ordersCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wider text-muted-foreground">Ticket promedio</dt>
+                <dd className="mt-2 text-2xl font-medium tabular-nums">
+                  {unavailable ? "No disponible" : formatCopCurrency(activeRollupTotals.avgTicketCop)}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <div className="space-y-3 border border-border/80 bg-card/40 p-5">
+                <p className="font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground">Desglose por riel de pago</p>
+                <dl className="divide-y divide-border text-sm">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 py-3">
+                    <dt className="text-foreground">Celo On-Chain</dt>
+                    <dd className="tabular-nums text-muted-foreground">
+                      <span className="font-medium text-foreground">{formatCopCurrency(activeRollupTotals.celoOnchainGrossCop)}</span>
+                      {" · "}
+                      {activeRollupTotals.celoOnchainOrders} {activeRollupTotals.celoOnchainOrders === 1 ? "orden" : "órdenes"}
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 py-3">
+                    <dt className="text-foreground">PSE Colombia</dt>
+                    <dd className="tabular-nums text-muted-foreground">
+                      <span className="font-medium text-foreground">{formatCopCurrency(activeRollupTotals.pseColombiaGrossCop)}</span>
+                      {" · "}
+                      {activeRollupTotals.pseColombiaOrders} {activeRollupTotals.pseColombiaOrders === 1 ? "orden" : "órdenes"}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="space-y-3 border border-border/80 bg-card/40 p-5">
+                <p className="font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground">Separación contable de órdenes</p>
+                <dl className="divide-y divide-border text-sm">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 py-3">
+                    <dt className="border-l-2 border-emerald-400 pl-2 text-foreground">Ventas liquidadas verificadas</dt>
+                    <dd className="tabular-nums">
+                      <button type="button" className="min-h-0 min-w-0 text-right hover:text-accent" onClick={() => showOrders("liquidadas")}>
+                        <span className="font-medium text-emerald-300">{resolvedRollups.orderSeparation.verifiedSettledCount}</span>
+                        {" · "}
+                        <span className="text-muted-foreground">{formatCopCurrency(resolvedRollups.orderSeparation.verifiedSettledGrossCop)}</span>
+                      </button>
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 py-3">
+                    <dt className="border-l-2 border-amber-400/80 pl-2 text-muted-foreground">Órdenes preinscritas / pendientes</dt>
+                    <dd className="tabular-nums">
+                      <button type="button" className="min-h-0 min-w-0 text-right hover:text-accent" onClick={() => showOrders("preinscritas")}>
+                        <span className="font-medium text-amber-300">{resolvedRollups.orderSeparation.preinscribedCount}</span>
+                        {" · "}
+                        <span className="text-muted-foreground">{formatCopCurrency(resolvedRollups.orderSeparation.preinscribedEstimatedCop)} (excluidas)</span>
+                      </button>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+
+            {activeRollupBuckets.length > 0 && (
+              <details className="border-t border-border pt-2">
+                <summary className="min-h-11 cursor-pointer py-3 text-sm text-accent">
+                  Ver detalle {rollupGranularity === "daily" ? "diario" : rollupGranularity === "weekly" ? "semanal" : "mensual"} ({activeRollupBuckets.length})
+                </summary>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm tabular-nums">
+                    <caption className="sr-only">Detalle de ventas liquidadas por periodo y riel</caption>
+                    <thead>
+                      <tr className="border-b border-border text-muted-foreground">
+                        <th scope="col" className="py-3 font-normal">Periodo</th>
+                        <th scope="col" className="px-3 font-normal">Órdenes</th>
+                        <th scope="col" className="px-3 text-right font-normal">Bruto COP</th>
+                        <th scope="col" className="px-3 text-right font-normal">Tarifa 1%</th>
+                        <th scope="col" className="px-3 text-right font-normal">Neto comercio</th>
+                        <th scope="col" className="px-3 text-right font-normal">Celo</th>
+                        <th scope="col" className="text-right font-normal">PSE</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeRollupBuckets.map((row) => (
+                        <tr key={row.periodKey} className="border-b border-border/50">
+                          <th scope="row" className="py-3 font-mono text-xs font-normal">{row.periodKey}</th>
+                          <td className="px-3">{row.ordersCount}</td>
+                          <td className="px-3 text-right">{formatCopCurrency(row.grossCop)}</td>
+                          <td className="px-3 text-right text-muted-foreground">{formatCopCurrency(row.protocolFeeCop)}</td>
+                          <td className="px-3 text-right text-accent">{formatCopCurrency(row.sellerNetCop)}</td>
+                          <td className="px-3 text-right text-muted-foreground">{formatCopCurrency(row.celoOnchainGrossCop)}</td>
+                          <td className="text-right text-muted-foreground">{formatCopCurrency(row.pseColombiaGrossCop)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
             )}
           </section>
 
-          {/* 3 Operational Panels */}
-          <section className="grid gap-6 lg:grid-cols-3">
-            <Panel title="Productos más vendidos">
-              {metrics.topProducts.length === 0 ? (
-                <PanelEmpty text="Aún sin ventas registradas." />
+          <div className="grid gap-10 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+            <section className="min-w-0" aria-labelledby="sales-title">
+              <h2 id="sales-title" className="mb-5 font-serif text-2xl">El ritmo de tus ventas</h2>
+              {unavailable ? <EmptyRow text="La serie de ventas no está disponible. Vuelve a cargar para consultarla." /> : <SalesSeriesChart series={metrics.dailySeries ?? []} todayKey={metrics.todayKey} />}
+            </section>
+            <section aria-labelledby="queue-title" className="lg:border-l lg:border-border lg:pl-8">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 id="queue-title" className="font-serif text-2xl">Para atender</h2>
+                <span className="text-sm text-muted-foreground">Pedidos y existencias</span>
+              </div>
+              {unavailable && <p className="mt-4 text-sm text-muted-foreground">Solo se muestran los registros que lograron cargar.</p>}
+              {activeOrders.length === 0 && lowStock.length === 0 ? (
+                <p className="py-6 text-sm leading-relaxed text-muted-foreground">{unavailable ? "No es posible confirmar si hay tareas pendientes." : "Sin pedidos activos ni alertas de stock en los registros cargados. Puedes revisar tu catálogo."}</p>
               ) : (
-                <ul className="flex flex-col gap-2">
-                  {metrics.topProducts.map((p) => (
-                    <li
-                      key={p.productId}
-                      className="flex items-center justify-between gap-3 text-sm"
-                    >
-                      <span className="min-w-0 truncate">{p.title}</span>
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                        {p.units}u · {USDMWeiToHuman(p.revenueWei)} {SETTLEMENT_SYMBOL}
-                      </span>
+                <ul className="mt-4 divide-y divide-border">
+                  {activeOrders.slice(0, 3).map((order) => (
+                    <li key={order.id} className="py-4">
+                      <button className="flex w-full items-center justify-between gap-3 text-left" onClick={() => showOrders((order.fulfillment_status ?? "pending_review") === "pending_review" ? "por_aprobar" : "en_camino")}>
+                        <span className="min-w-0"><span className="block truncate text-sm font-medium">{titleByOrder.get(order.id) ?? order.purchase_ref ?? "Pedido"}</span><span className="text-sm text-muted-foreground">{FULFILLMENT_LABEL[order.fulfillment_status ?? "pending_review"]} · {order.purchase_ref ?? order.id.slice(0, 8)}</span></span>
+                        <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
+                      </button>
+                    </li>
+                  ))}
+                  {lowStock.slice(0, 3).map((product) => (
+                    <li key={product.id} className="flex items-center justify-between gap-3 py-4">
+                      <div className="min-w-0"><p className="truncate text-sm font-medium">{product.title}</p><p className="text-sm text-amber-300">{product.stock <= 0 ? "Agotado" : `${product.stock} unidades disponibles`}</p></div>
+                      <EditProductDialog product={product} />
                     </li>
                   ))}
                 </ul>
               )}
-            </Panel>
+              <div className="flex flex-wrap gap-3 border-t border-border pt-4">
+                <Button variant="outline" onClick={() => showOrders("activos")}>Pedidos ({activeOrders.length})</Button>
+                <Button variant="ghost" onClick={() => showInventory("critico")}>Revisar stock ({lowStock.length})</Button>
+              </div>
+            </section>
+          </div>
 
-            <Panel title="Inventario crítico (por agotar)">
-              {metrics.criticalInventory.length === 0 ? (
-                <PanelEmpty text="Sin productos en nivel crítico." />
-              ) : (
-                <ul className="flex flex-col gap-2">
-                  {metrics.criticalInventory.map((p) => (
-                    <li
-                      key={p.id}
-                      className="flex items-center justify-between gap-3 text-sm"
-                    >
-                      <span className="min-w-0 truncate">{p.title}</span>
-                      <span
-                        className={
-                          "shrink-0 font-mono text-[11px] " +
-                          (p.stock <= 0 ? "text-destructive" : "text-amber-400")
-                        }
-                      >
-                        stock {p.stock}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Panel>
-
-            <Panel title="Productos sin movimiento">
-              {metrics.noMovement.length === 0 ? (
-                <PanelEmpty text="Todos tus productos activos han vendido." />
-              ) : (
-                <ul className="flex flex-col gap-2">
-                  {metrics.noMovement.map((p) => (
-                    <li
-                      key={p.id}
-                      className="flex items-center justify-between gap-3 text-sm"
-                    >
-                      <span className="min-w-0 truncate">{p.title}</span>
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                        stock {p.stock}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Panel>
+          <section className="flex flex-wrap items-center justify-between gap-6 border-t border-border pt-8">
+            <div><h2 className="font-serif text-2xl">Tu vitrina, lista para comprar</h2><p className="mt-2 text-sm text-muted-foreground">{unavailable ? "Disponibilidad del catálogo por verificar." : `${live} productos publicados de ${products.length} cargados.`} Agrega productos o revisa un archivo antes de publicarlo.</p></div>
+            <CatalogEntry />
           </section>
         </div>
       )}
 
-      {/* =====================================================================
-          TAB 2: PEDIDOS & DESPACHOS (Con Bóveda de Domicilio & Cobros)
-      ===================================================================== */}
       {activeTab === "pedidos" && (
-        <section className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SectionTitle>Pedidos & Despachos · Bóveda de Domicilio</SectionTitle>
-            <div className="flex flex-wrap gap-1.5">
-              <FilterPill
-                active={orderFilter === "activos"}
-                onClick={() => setOrderFilter("activos")}
-                label={`Activos (${activeOrders.length})`}
-              />
-              <FilterPill
-                active={orderFilter === "por_aprobar"}
-                onClick={() => setOrderFilter("por_aprobar")}
-                label={`Por aprobar (${toReview})`}
-              />
-              <FilterPill
-                active={orderFilter === "en_camino"}
-                onClick={() => setOrderFilter("en_camino")}
-                label={`En camino (${inTransitCount})`}
-              />
-              <FilterPill
-                active={orderFilter === "historial"}
-                onClick={() => setOrderFilter("historial")}
-                label={`Historial completo (${orders.length})`}
-              />
+        <section className="space-y-6">
+          <div><h2 className="font-serif text-3xl">Pedidos y entregas</h2><p className="mt-2 text-sm text-muted-foreground">Revisa cada pedido y continúa su preparación. Los datos de entrega siguen protegidos.</p></div>
+          <div className="grid gap-4 border-y border-border py-4 sm:grid-cols-2">
+            <div className="border-l-2 border-emerald-400 pl-4">
+              <p className="text-xs uppercase tracking-wider text-emerald-300">Ventas liquidadas verificadas</p>
+              <p className="mt-1 text-lg font-medium tabular-nums">
+                {resolvedRollups.orderSeparation.verifiedSettledCount} órdenes · {formatCopCurrency(resolvedRollups.orderSeparation.verifiedSettledGrossCop)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">Pagos confirmados (settled / confirmed) incluidos en tus reportes contables.</p>
+            </div>
+            <div className="border-l-2 border-amber-400/80 pl-4">
+              <p className="text-xs uppercase tracking-wider text-amber-300">Órdenes preinscritas / pendientes</p>
+              <p className="mt-1 text-lg font-medium tabular-nums">
+                {resolvedRollups.orderSeparation.preinscribedCount} órdenes · {formatCopCurrency(resolvedRollups.orderSeparation.preinscribedEstimatedCop)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">Órdenes en estado preinscribed sin pago confirmado; no cuentan como ventas.</p>
             </div>
           </div>
-
-          {filteredOrders.length === 0 ? (
-            <EmptyRow text="No hay pedidos en esta vista. Cuando un cliente compre o negocie, podrás ver su dirección protegida y gestionar el despacho desde aquí." />
-          ) : (
-            <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-card/40">
-              {filteredOrders.map((o) => {
-                const f = o.fulfillment_status ?? "pending_review"
+          <div className="flex flex-wrap gap-2">
+            <FilterButton active={orderFilter === "activos"} onClick={() => setOrderFilter("activos")} label={`Activos (${activeOrders.length})`} />
+            <FilterButton active={orderFilter === "por_aprobar"} onClick={() => setOrderFilter("por_aprobar")} label={`Por aprobar (${reviewOrders.length})`} />
+            <FilterButton active={orderFilter === "en_camino"} onClick={() => setOrderFilter("en_camino")} label={`En preparación / camino (${inTransit.length})`} />
+            <FilterButton active={orderFilter === "liquidadas"} onClick={() => setOrderFilter("liquidadas")} label={`Liquidadas (${verifiedSettledOrders.length})`} />
+            <FilterButton active={orderFilter === "preinscritas"} onClick={() => setOrderFilter("preinscritas")} label={`Preinscritas (${preinscribedOrders.length})`} />
+            <FilterButton active={orderFilter === "historial"} onClick={() => setOrderFilter("historial")} label={`Historial (${orders.length})`} />
+          </div>
+          {filteredOrders.length === 0 ? <EmptyRow text={unavailable ? "Los pedidos no están disponibles. Vuelve a cargar para consultar su estado." : "No hay pedidos en esta vista. Cuando llegue una compra, podrás gestionar aquí su entrega."} /> : (
+            <ul className="divide-y divide-border border-y border-border">
+              {filteredOrders.map((order) => {
+                const fulfillment = order.fulfillment_status ?? "pending_review"
+                const isVerifiedSettled = order.status === "settled" || order.status === "confirmed"
+                const isPreinscribed = order.status === "preinscribed"
+                const railLabel = order.payment_rail === "pse_colombia" ? "PSE Colombia" : "Celo On-Chain"
                 return (
-                  <li
-                    key={o.id}
-                    className="flex flex-wrap items-center justify-between gap-4 px-4 py-4"
-                  >
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-medium text-sm text-foreground">
-                          {titleByOrder.get(o.id) ?? "Pedido"}
-                        </span>
-                        {o.purchase_ref ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                            {o.purchase_ref}
-                          </span>
-                        ) : null}
+                  <li key={order.id} className="space-y-4 py-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <p className="text-base font-medium">{titleByOrder.get(order.id) ?? "Pedido"}</p>
+                        <p className="mt-1 text-sm text-muted-foreground">{order.purchase_ref ?? order.id.slice(0, 8)} · Cliente {shortAddress(order.client_id)} · {railLabel}</p>
                       </div>
-                      <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-                        {USDMWeiToHuman(o.total_USDM_wei ?? o.amount_USDM_wei)} {SETTLEMENT_SYMBOL} ·{" "}
-                        {formatCopm(o.total_USDM_wei ?? o.amount_USDM_wei)} · cliente{" "}
-                        {shortAddress(o.client_id)}
-                      </span>
+                      <div className="text-right tabular-nums"><p>{formatCopm(order.total_USDM_wei ?? order.amount_USDM_wei)}</p><p className="text-sm text-muted-foreground">{USDMWeiToHuman(order.total_USDM_wei ?? order.amount_USDM_wei)} {SETTLEMENT_SYMBOL}</p></div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Pill
-                        tone={PAYMENT_TONE(o.status)}
-                        text={PAYMENT_LABEL[o.status] ?? o.status}
-                      />
-                      <Pill
-                        tone={FULFILLMENT_TONE[f] ?? ""}
-                        text={FULFILLMENT_LABEL[f] ?? f}
-                      />
-
-                      {(o.deposit_tx_hash || o.tx_hash) && (
-                        <a
-                          href={explorerTxUrl((o.deposit_tx_hash ?? o.tx_hash) as string)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-widest text-accent hover:underline"
-                        >
-                          depósito ↗
-                        </a>
-                      )}
-                      {o.release_tx_hash && (
-                        <a
-                          href={explorerTxUrl(o.release_tx_hash)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-widest text-emerald-400 hover:underline"
-                        >
-                          liberado <ExternalLink className="h-2.5 w-2.5" />
-                        </a>
-                      )}
-
-                      <OrderDeliveryDrawer
-                        orderId={o.id}
-                        orderStatus={o.status}
-                        purchaseRef={o.purchase_ref}
-                      />
-
-                      {o.status === "escrowed" && (
-                        <ReleaseOrderButton orderId={o.id} label="Liberar pago" />
-                      )}
-                      <OrderFulfillmentActions orderId={o.id} status={f} />
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex flex-wrap items-center gap-3 text-sm">
+                        <span className={`border-l-2 pl-2 ${isVerifiedSettled ? "border-emerald-400 text-emerald-300" : isPreinscribed ? "border-amber-400 text-amber-300" : "border-accent"}`}>
+                          {isVerifiedSettled
+                            ? `Venta liquidada verificada · ${PAYMENT_LABEL[order.status] ?? order.status}`
+                            : isPreinscribed
+                              ? "Preinscrita · pendiente de pago"
+                              : (PAYMENT_LABEL[order.status] ?? order.status)}
+                        </span>
+                        <span className="text-muted-foreground">{FULFILLMENT_LABEL[fulfillment] ?? fulfillment}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-sm">
+                        {(order.deposit_tx_hash || order.tx_hash) && <a className="inline-flex min-h-11 items-center text-accent hover:underline" href={explorerTxUrl((order.deposit_tx_hash ?? order.tx_hash) as string)} target="_blank" rel="noopener noreferrer">Ver depósito ↗</a>}
+                        {order.release_tx_hash && <a className="inline-flex min-h-11 items-center text-accent hover:underline" href={explorerTxUrl(order.release_tx_hash)} target="_blank" rel="noopener noreferrer">Ver liberación ↗</a>}
+                        <OrderDeliveryDrawer orderId={order.id} orderStatus={order.status} purchaseRef={order.purchase_ref} />
+                        {order.status === "escrowed" && <ReleaseOrderButton orderId={order.id} label="Liberar pago" />}
+                        <OrderFulfillmentActions orderId={order.id} status={fulfillment} />
+                      </div>
                     </div>
                   </li>
                 )
               })}
             </ul>
           )}
+          {offers.length > 0 && (
+            <details className="border-t border-border pt-4">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm">Archivo de ofertas anteriores · solo lectura ({offers.length})</summary>
+              <p className="mb-4 text-sm text-muted-foreground">Las ofertas ya no admiten decisiones. Los pedidos creados anteriormente conservan sus controles arriba.</p>
+              <ul className="divide-y divide-border">{offers.map((offer) => <li key={offer.id} className="flex flex-wrap justify-between gap-3 py-4 text-sm"><span>{offer.products?.title ?? "Producto"} · {offer.qty} unidades</span><span>{USDMWeiToHuman(offer.amount_USDM_wei)} {SETTLEMENT_SYMBOL} · {offer.status}</span></li>)}</ul>
+            </details>
+          )}
         </section>
       )}
 
-      {/* =====================================================================
-          TAB 3: INVENTARIO & CATÁLOGO (Control de Stock y Precios)
-      ===================================================================== */}
       {activeTab === "inventario" && (
-        <section className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SectionTitle>Inventario & Catálogo · Control de Stock y Precios</SectionTitle>
-            <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={inventorySearch}
-                onChange={(e) => setInventorySearch(e.target.value)}
-                placeholder="Buscar por nombre o categoría…"
-                className="h-8 pl-8 font-mono text-xs"
-              />
-            </div>
+        <section className="space-y-6">
+          <div className="flex flex-wrap items-end justify-between gap-5"><div><h2 className="font-serif text-3xl">Tu inventario</h2><p className="mt-2 text-sm text-muted-foreground">Precios y existencias reales. Edita, publica o pausa cada producto.</p></div><CatalogEntry /></div>
+          <label className="flex max-w-lg items-center gap-3"><Search className="h-5 w-5 text-muted-foreground" /><span className="sr-only">Buscar producto o categoría</span><Input className="min-h-11 text-base" value={inventorySearch} onChange={(event) => setInventorySearch(event.target.value)} placeholder="Buscar producto o categoría" /></label>
+          <div className="flex flex-wrap gap-2">
+            {([
+              ["todos", `Todos (${products.length})`], ["activos", `Publicados (${live})`],
+              ["critico", `5 unidades o menos (${lowStock.length})`],
+              ["sin_movimiento", "Sin ventas registradas"], ["pausados", `Pausados (${products.length - live})`],
+            ] as [InventoryFilter, string][]).map(([id, label]) => <FilterButton key={id} active={inventoryFilter === id} onClick={() => setInventoryFilter(id)} label={label} />)}
           </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            <FilterPill
-              active={inventoryFilter === "todos"}
-              onClick={() => setInventoryFilter("todos")}
-              label={`Todos (${products.length})`}
-            />
-            <FilterPill
-              active={inventoryFilter === "activos"}
-              onClick={() => setInventoryFilter("activos")}
-              label={`Activos (${live})`}
-            />
-            <FilterPill
-              active={inventoryFilter === "critico"}
-              onClick={() => setInventoryFilter("critico")}
-              label={`Stock Crítico (${metrics.criticalInventory.length})`}
-            />
-            <FilterPill
-              active={inventoryFilter === "sin_movimiento"}
-              onClick={() => setInventoryFilter("sin_movimiento")}
-              label={`Sin Movimiento (${metrics.noMovement.length})`}
-            />
-            <FilterPill
-              active={inventoryFilter === "pausados"}
-              onClick={() => setInventoryFilter("pausados")}
-              label={`Pausados (${pausedCount})`}
-            />
-          </div>
-
-          {filteredProducts.length === 0 ? (
-            <EmptyRow text="No se encontraron productos con este filtro. Agrega o actualiza tus productos con el botón superior." />
-          ) : (
-            <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-card/40">
-              {filteredProducts.map((p) => {
-                const usdmPrice = productUSDM(p.price_cents, p.currency, p.price_USDM)
-                const stockTone =
-                  p.stock <= 0
-                    ? "border-destructive/40 bg-destructive/10 text-destructive"
-                    : p.stock <= 5
-                      ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
-                      : "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-
-                return (
-                  <li
-                    key={p.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                  >
-                    <Link
-                      href={`/marketplace/${p.id}`}
-                      className="flex min-w-0 flex-1 flex-col gap-0.5 hover:text-accent"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-medium text-sm">{p.title}</span>
-                        {p.category ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-widest text-muted-foreground">
-                            {p.category}
-                          </span>
-                        ) : null}
-                      </div>
-                      <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-                        {formatPrice(p.price_cents, p.currency)} · {usdmPrice.toFixed(2)}{" "}
-                        {SETTLEMENT_SYMBOL}
-                      </span>
-                    </Link>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest ${stockTone}`}
-                      >
-                        {p.stock <= 0 ? "Agotado (0)" : `stock ${p.stock}`}
-                      </span>
-                      <EditProductDialog product={p} />
-                      <ProductActions product={p} />
-                      <span
-                        className={
-                          "rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest " +
-                          (p.active
-                            ? "border-accent/40 text-accent"
-                            : "border-border/60 text-muted-foreground")
-                        }
-                      >
-                        {p.active ? "activo" : "pausado"}
-                      </span>
-                    </div>
-                  </li>
-                )
-              })}
+          {filteredProducts.length === 0 ? <EmptyRow text={unavailable ? "El catálogo no está disponible por completo. Vuelve a cargar para revisarlo." : "No hay productos en esta vista. Prueba otro filtro, crea un producto o importa tu catálogo."} /> : (
+            <ul className="divide-y divide-border border-y border-border">
+              {filteredProducts.map((product) => (
+                <li key={product.id} className="flex flex-wrap items-center justify-between gap-5 py-5">
+                  <Link href={`/marketplace/${product.id}`} className="flex min-h-11 min-w-0 flex-1 items-center gap-4 hover:text-accent">
+                    {product.image_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={product.image_url} alt="" className="h-16 w-16 shrink-0 rounded object-cover" />
+                    ) : <span aria-hidden="true" className="flex h-16 w-16 shrink-0 items-center justify-center border border-border font-serif text-2xl text-muted-foreground">{product.title.slice(0, 1)}</span>}
+                    <span className="min-w-0"><span className="block truncate text-base font-medium">{product.title}</span><span className="block text-sm text-muted-foreground">{product.category ?? "Sin categoría"} · {product.active ? "Publicado" : "Pausado"}</span></span>
+                  </Link>
+                  <div className="tabular-nums sm:text-right"><p className="text-base">{formatPrice(product.price_cents, product.currency)}</p><p className={`text-sm ${product.stock <= 5 ? "text-amber-300" : "text-muted-foreground"}`}>{product.stock <= 0 ? "Agotado" : `${product.stock} unidades`}</p></div>
+                  <div className="flex items-center gap-2"><EditProductDialog product={product} /><ProductActions product={product} /></div>
+                </li>
+              ))}
             </ul>
           )}
         </section>
       )}
 
-      {/* =====================================================================
-          TAB 4: NEGOCIACIONES (Ofertas de Clientes)
-      ===================================================================== */}
-      {activeTab === "negociaciones" && (
-        <section className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SectionTitle>Negociaciones & Ofertas de Clientes</SectionTitle>
-            <span className="font-mono text-[11px] text-muted-foreground">
-              Banda comercial protegida: mínimo 82% del precio de lista
-            </span>
-          </div>
-
-          {offers.length === 0 ? (
-            <EmptyRow text="Aún no tienes ofertas de clientes. Cuando un comprador proponga un precio sobre tus productos, aparecerá aquí." />
-          ) : (
-            <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-card/40">
-              {offers.map((o) => {
-                const catalogProduct = productById.get(o.product_id)
-                const listPriceCents =
-                  o.products?.price_cents ?? catalogProduct?.price_cents ?? 0
-                const listCurrency =
-                  o.products?.currency ?? catalogProduct?.currency ?? "COP"
-                const listPriceUSDM = productUSDM(
-                  listPriceCents,
-                  listCurrency,
-                  o.products?.price_USDM ?? catalogProduct?.price_USDM,
-                )
-                const totalListUSDM = listPriceUSDM * (o.qty || 1)
-                const offeredUSDM = Number(USDMWeiToHuman(o.amount_USDM_wei)) || 0
-                const pctOfList =
-                  totalListUSDM > 0
-                    ? Math.round((offeredUSDM / totalListUSDM) * 100)
-                    : 100
-                const withinSafeBand = pctOfList >= 82
-
-                return (
-                  <li
-                    key={o.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                  >
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <span className="truncate font-medium text-sm text-foreground">
-                        {o.products?.title ?? catalogProduct?.title ?? "Producto"}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-                        <span>
-                          cant. {o.qty} · oferta {USDMWeiToHuman(o.amount_USDM_wei)}{" "}
-                          {SETTLEMENT_SYMBOL} ({formatCopm(o.amount_USDM_wei)})
-                        </span>
-                        {totalListUSDM > 0 && (
-                          <span
-                            className={
-                              "rounded border px-1.5 py-0.5 text-[10px] " +
-                              (withinSafeBand
-                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-                                : "border-amber-500/40 bg-amber-500/10 text-amber-400")
-                            }
-                          >
-                            {pctOfList}% del precio de lista ·{" "}
-                            {withinSafeBand ? "Dentro de banda segura" : "Revisión manual"}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {o.status === "pending" ? (
-                      <OfferDecisionButtons offerId={o.id} />
-                    ) : (
-                      <span className="rounded border border-border/60 px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                        {o.status}
-                      </span>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {/* =====================================================================
-          TAB 5: CLIENTES & PAYBOX (CRM Local & Links de Cobro)
-      ===================================================================== */}
       {activeTab === "clientes" && (
-        <div className="flex flex-col gap-6">
-          {/* Direct Sales & PayBox x402 Tools */}
-          <section className="grid gap-4 lg:grid-cols-2">
-            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/70 bg-card/40 p-5">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[10px] uppercase tracking-widest text-accent">
-                    Catálogo Directo
-                  </span>
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    Comparte por WhatsApp o redes
-                  </span>
-                </div>
-                <h3 className="font-serif text-lg font-medium text-foreground">
-                  Enlace de tu Comercio
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  Tus clientes entran directamente a tu vitrina digital sin distracciones y pueden comprar o negociar con tu agente.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
-                <code className="truncate font-mono text-xs text-foreground">
-                  /?store={store?.slug ?? "mi-comercio"}
-                </code>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={copyStoreLink}
-                  className="h-7 gap-1.5 font-mono text-xs"
-                >
-                  {copiedStoreLink ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5 text-accent" />
-                  )}
-                  <span>{copiedStoreLink ? "Copiado" : "Copiar enlace"}</span>
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col justify-between gap-4 rounded-xl border border-accent/40 bg-accent/5 p-5">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[10px] uppercase tracking-widest text-accent">
-                    Conector MoonPay PayBox (x402)
-                  </span>
-                  <span className="rounded bg-emerald-500/10 border border-emerald-500/30 px-1.5 py-0.5 font-mono text-[9px] uppercase text-emerald-400">
-                    0% Comisión
-                  </span>
-                </div>
-                <h3 className="font-serif text-lg font-medium text-foreground">
-                  Links de Cobro Instantáneo
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  Permite que compradores y agentes de IA liquiden pedidos directamente en{" "}
-                  <code className="font-mono text-foreground">/api/x402/settle</code> con verificación automática de pago y desbloqueo de domicilio.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/60 px-3 py-2">
-                <code className="truncate font-mono text-xs text-foreground">
-                  /api/x402/settle?orderId={orders[0]?.id ? `${orders[0].id.slice(0, 8)}…` : "ID"}
-                </code>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={copyPayBoxEndpoint}
-                  className="h-7 gap-1.5 font-mono text-xs"
-                >
-                  {copiedPayboxEndpoint ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <Link2 className="h-3.5 w-3.5" />
-                  )}
-                  <span>{copiedPayboxEndpoint ? "Link copiado" : "Copiar Link PayBox"}</span>
-                </Button>
-              </div>
-            </div>
-          </section>
-
-          {/* CRM Local: Clientes del Comercio */}
-          <section className="flex flex-col gap-4">
-            <SectionTitle>Clientes del Comercio ({customerList.length})</SectionTitle>
-            {customerList.length === 0 ? (
-              <EmptyRow text="Aún no tienes clientes registrados. Tu directorio de clientes se construye automáticamente con cada pedido." />
-            ) : (
-              <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-card/40">
-                {customerList.map((c) => {
-                  const isRecurring = c.ordersCount >= 2
-                  const dateFormatted = (() => {
-                    const d = new Date(c.lastOrderAt)
-                    return Number.isNaN(d.getTime())
-                      ? "—"
-                      : d.toLocaleDateString("es-CO", {
-                        day: "2-digit",
-                        month: "short",
-                        year: "numeric",
-                      })
-                  })()
-
-                  return (
-                    <li
-                      key={c.clientId}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                    >
-                      <div className="flex flex-col gap-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-sm font-medium text-foreground">
-                            Cliente {shortAddress(c.clientId)}
-                          </span>
-                          <span
-                            className={
-                              "rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-widest " +
-                              (isRecurring
-                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-                                : "border-accent/40 bg-accent/10 text-accent")
-                            }
-                          >
-                            {isRecurring ? "Cliente Recurrente" : "Nuevo Cliente"}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {c.ordersCount} {c.ordersCount === 1 ? "pedido" : "pedidos"} · Última compra:{" "}
-                          {dateFormatted}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-col items-end font-mono">
-                        <span className="text-sm font-medium text-foreground">
-                          {USDMWeiToHuman(c.spentWei)} {SETTLEMENT_SYMBOL}
-                        </span>
-                        <span className="text-[10px] text-muted-foreground">
-                          {formatCopm(c.spentWei)}
-                        </span>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </section>
-        </div>
-      )}
-
-      {/* =====================================================================
-          TAB 6: COPILOTO DE NEGOCIO (Inteligencia Comercial Conectada)
-      ===================================================================== */}
-      {activeTab === "copiloto" && (
-        <section>
-          <BiCopilot
-            storeId={store?.id}
-            ciiuCode={store?.internal_tax_code ?? store?.ciiu_code ?? null}
-            initialGmvUsdm={Number(USDMWeiToHuman(metrics.revenueWei)) || 0}
-            initialGmvCopm={formatCopm(metrics.revenueWei)}
-            initialOrdersCount={metrics.ordersSale}
-            initialConversionPct={metrics.conversionPct}
-            initialAovUsdm={Number(USDMWeiToHuman(metrics.avgTicketWei)) || 0}
-            sampleProducts={biProducts}
-            sampleVelocity={biVelocity}
-            settlementFunnel={biFunnel}
-          />
+        <section className="space-y-8">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div><h2 className="font-serif text-3xl">Quienes te compran</h2><p className="mt-2 text-sm text-muted-foreground">Actividad de los pedidos cargados, sin exponer datos de contacto.</p>{!unavailable && <p className="mt-3 text-sm">{metrics.newCustomers} clientes con una compra pagada · {metrics.recurringCustomers} con compras pagadas recurrentes</p>}</div>
+            {store?.slug && <Button variant="outline" onClick={copyStoreLink}>{copiedStoreLink ? <Check className="mr-2 h-4 w-4" /> : <Copy className="mr-2 h-4 w-4" />}{copiedStoreLink ? "Enlace copiado" : "Compartir mi tienda"}</Button>}
+          </div>
+          {customers.length === 0 ? <EmptyRow text={unavailable ? "El historial de clientes no está disponible." : "Tu historial de clientes se construye con cada pedido. Comparte tu tienda para recibir compras."} /> : (
+            <ul className="divide-y divide-border border-y border-border">{customers.map(([id, customer]) => <li key={id} className="flex flex-wrap justify-between gap-4 py-5 text-sm"><span>Cliente {shortAddress(id)}</span><span className="text-muted-foreground">{customer.count} pedidos · Último: {new Date(customer.last).toLocaleDateString("es-CO")}</span></li>)}</ul>
+          )}
         </section>
       )}
+
+      {activeTab === "copiloto" && <BiCopilot storeId={store?.id} ciiuCode={store?.internal_tax_code ?? store?.ciiu_code ?? null} initialGmvUsdm={Number(USDMWeiToHuman(metrics.revenueWei))} initialGmvCopm={formatCopm(metrics.revenueWei)} initialOrdersCount={metrics.ordersSale} initialConversionPct={metrics.conversionPct} initialAovUsdm={Number(USDMWeiToHuman(metrics.avgTicketWei))} sampleProducts={biProducts} sampleVelocity={metrics.stockRunway ? biVelocity : undefined} settlementFunnel={biFunnel} metrics={metrics} />}
     </main>
   )
 }
 
-function WorkspaceTabButton({
-  active,
-  onClick,
-  icon: Icon,
-  label,
-  badge,
-  badgeTone = "muted",
-}: {
-  active: boolean
-  onClick: () => void
-  icon: React.ComponentType<{ className?: string }>
-  label: string
-  badge?: number
-  badgeTone?: "amber" | "accent" | "muted"
-}) {
-  const badgeClasses =
-    badgeTone === "amber"
-      ? "bg-amber-500/20 text-amber-400 border-amber-500/40"
-      : badgeTone === "accent"
-        ? "bg-accent/20 text-accent border-accent/40"
-        : "bg-muted text-muted-foreground border-border/60"
+function CatalogEntry() {
+  return <div className="flex flex-wrap items-center gap-3"><NewProductDialog /><ImportCatalogDialog /></div>
+}
 
+function SummaryRow({ label, value }: { label: string; value: string }) {
+  return <div className="flex flex-wrap items-baseline justify-between gap-3 py-4"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium tabular-nums">{value}</dd></div>
+}
+
+function MoneyStage({ number, label, bucket, note, received }: { number: string; label: string; bucket?: MoneyBucket; note: string; received?: boolean }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex items-center gap-2 rounded-xl px-3.5 py-2 font-mono text-xs transition-all ${active
-          ? "border border-border/80 bg-card text-foreground shadow-sm font-medium"
-          : "text-muted-foreground hover:bg-muted/30 hover:text-foreground"
-        }`}
-    >
-      <Icon className={`h-3.5 w-3.5 ${active ? "text-accent" : ""}`} />
-      <span>{label}</span>
-      {badge !== undefined && badge > 0 && (
-        <span
-          className={`rounded-full border px-1.5 py-0.2 font-mono text-[10px] leading-tight ${badgeClasses}`}
-        >
-          {badge}
-        </span>
-      )}
-    </button>
+    <li className={`min-w-[230px] flex-1 px-5 first:pl-0 last:pr-0 [&+li]:border-l [&+li]:border-border ${received ? "text-accent" : ""}`}>
+      <p className="flex items-center gap-3 text-sm"><span className="font-mono text-xs text-muted-foreground">{number}</span>{label}{!received && <ArrowRight className="ml-auto h-4 w-4 text-muted-foreground" />}</p>
+      <p className="mt-4 text-2xl font-medium tabular-nums">{bucket ? formatCopm(bucket.wei) : "No disponible"}</p>
+      {bucket && <p className="mt-1 text-sm tabular-nums text-muted-foreground">{USDMWeiToHuman(bucket.wei)} {SETTLEMENT_SYMBOL} · {bucket.count} pedidos</p>}
+      <p className="mt-3 text-sm text-muted-foreground">{note}</p>
+    </li>
   )
 }
 
-function FilterPill({
-  active,
-  onClick,
-  label,
-}: {
-  active: boolean
-  onClick: () => void
-  label: string
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-widest transition ${active
-          ? "border-accent bg-accent/15 text-accent font-medium"
-          : "border-border/60 bg-card/40 text-muted-foreground hover:border-border hover:text-foreground"
-        }`}
-    >
-      {label}
-    </button>
-  )
-}
-
-function PAYMENT_TONE(status: string): string {
-  if (status === "settled" || status === "confirmed" || status === "escrowed")
-    return "border-emerald-500/40 text-emerald-400"
-  if (status === "failed" || status === "disputed" || status === "cancelled")
-    return "border-destructive/40 text-destructive"
-  if (status === "preinscribed" || status === "awaiting_settlement")
-    return "border-amber-500/40 text-amber-400"
-  return "border-border/60 text-muted-foreground"
-}
-
-function Pill({ tone, text }: { tone: string; text: string }) {
-  return (
-    <span
-      className={`rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest ${tone}`}
-    >
-      {text}
-    </span>
-  )
-}
-
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <h2 className="flex items-center gap-3 text-xs font-medium uppercase tracking-widest text-muted-foreground">
-      <span className="h-1 w-4 bg-accent" />
-      {children}
-    </h2>
-  )
-}
-
-function Panel({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/40 p-4">
-      <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-        {title}
-      </span>
-      {children}
-    </div>
-  )
-}
-
-function PanelEmpty({ text }: { text: string }) {
-  return <span className="text-sm text-muted-foreground">{text}</span>
-}
-
-function Stat({
-  label,
-  value,
-  sub,
-  accent,
-  mono,
-}: {
-  label: string
-  value: string
-  sub?: string
-  accent?: boolean
-  mono?: boolean
-}) {
-  return (
-    <div className="flex flex-col gap-1 rounded-xl border border-border/60 bg-card/40 p-4">
-      <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-        {label}
-      </span>
-      <span
-        className={
-          "text-2xl tabular-nums " +
-          (mono ? "font-mono " : "font-serif ") +
-          (accent ? "text-accent" : "")
-        }
-      >
-        {value}
-      </span>
-      {sub ? (
-        <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground/70">
-          {sub}
-        </span>
-      ) : null}
-    </div>
-  )
+function FilterButton({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
+  return <button type="button" aria-pressed={active} onClick={onClick} className={`rounded-full border px-4 py-2 text-sm transition-colors ${active ? "border-accent text-accent" : "border-border text-muted-foreground hover:text-foreground"}`}>{label}</button>
 }
 
 function EmptyRow({ text }: { text: string }) {
-  return (
-    <div className="rounded-xl border border-dashed border-border/60 bg-card/30 px-6 py-10 text-center text-sm text-muted-foreground">
-      {text}
-    </div>
-  )
+  return <p className="border-y border-dashed border-border py-8 text-sm leading-relaxed text-muted-foreground">{text}</p>
 }

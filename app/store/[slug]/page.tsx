@@ -1,110 +1,99 @@
-import Link from "next/link"
 import { notFound } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
 import { SiteHeader } from "@/components/site-header"
-import { ProductCard } from "@/components/product-card"
-import type { Product } from "@/lib/types"
-import copy from "@/lib/copy/en"
+import { StoreFachada } from "@/components/store/store-fachada"
+import { StoreCatalog } from "@/components/store/store-catalog"
+import { buildStoreFacts } from "@/domain/value-objects/store-brand"
+import type { Product, Store } from "@/lib/types"
 
 export const dynamic = "force-dynamic"
 
-/**
- * Full storefront for a single seller. Reachable from any product card or cart
- * group by clicking the store name. Shows the store brand header plus every
- * active product of that seller. Buying still happens per-store (single-vendor
- * checkout), so this is the natural "enter the shop" surface for the client.
- */
-export default async function StorePage({
-  params,
-}: {
+const STORE_COLUMNS = "name, slug, description, logo_url, country"
+const PROFILE_COLUMNS =
+  "banner_url, city, neighborhood, business_rubro, business_category, prep_time_minutes"
+type StoreRow = Pick<
+  Store,
+  | "name"
+  | "slug"
+  | "description"
+  | "logo_url"
+  | "banner_url"
+  | "country"
+  | "city"
+  | "neighborhood"
+  | "business_rubro"
+  | "business_category"
+  | "prep_time_minutes"
+>
+
+export default async function StorePage({ params, searchParams }: {
   params: Promise<{ slug: string }>
+  searchParams: Promise<{ pasillo?: string | string[]; q?: string | string[] }>
 }) {
   const { slug } = await params
+  const query = await searchParams
   const supabase = await createClient()
-
-  const { data: store } = await supabase
-    .from("stores")
-    .select("name, slug, description, logo_url, country")
-    .eq("slug", slug)
-    .eq("active", true)
-    .maybeSingle()
-
+  const result = await supabase.from("stores")
+    .select(`${STORE_COLUMNS}, ${PROFILE_COLUMNS}`).eq("slug", slug).eq("active", true).maybeSingle()
+  let store: StoreRow | null = result.data
+  if (result.error) {
+    // Only missing optional profile columns permit the pre-migration fallback.
+    if (!["42703", "PGRST204"].includes(result.error.code)) throw new Error("No pudimos cargar la tienda.")
+    const base = await supabase.from("stores").select(STORE_COLUMNS)
+      .eq("slug", slug).eq("active", true).maybeSingle()
+    if (base.error) throw new Error("No pudimos cargar la tienda.")
+    store = base.data
+  }
   if (!store) notFound()
 
-  const { data: products } = await supabase
-    .from("public_catalog")
-    .select("*")
-    .eq("store_slug", slug)
-    .order("rating", { ascending: false, nullsFirst: false })
-    .order("created_at", { ascending: false })
-    .limit(96)
-
-  const items = (products ?? []) as Product[]
-  const storeName = (store as { name: string }).name
-  const description = (store as { description: string | null }).description
-  const logoUrl = (store as { logo_url: string | null }).logo_url
-  const country = (store as { country: string | null }).country
+  // Read in bounded batches so search/counts cover the real catalog, not a
+  // silently truncated first shelf. Stable ordering prevents pagination ties.
+  const items: Product[] = []
+  const batchSize = 500
+  for (let offset = 0; ; offset += batchSize) {
+    const { data, error } = await supabase.from("public_catalog").select("*")
+      .eq("store_slug", slug).order("created_at", { ascending: false }).order("id")
+      .range(offset, offset + batchSize - 1)
+    if (error) throw new Error("No pudimos cargar los productos de esta tienda.")
+    const batch = (data ?? []) as Product[]
+    items.push(...batch)
+    if (batch.length < batchSize) break
+  }
+  const place = [store.neighborhood, store.city].map((part) => part?.trim()).filter(Boolean).join(", ")
+  const country = store.country?.trim()
+  const countryLabel = country?.toUpperCase() === "CO" ? "Colombia" : country && country.length > 2 ? country : null
+  const primaryCategory = items.find((item) => item.category?.trim())?.category?.trim() ?? null
+  const rubricLabel =
+    store.business_rubro?.trim() ||
+    store.business_category?.trim() ||
+    primaryCategory
+  const byline = [rubricLabel, place || countryLabel].filter(Boolean).join(" · ")
+  const aisleCount = new Set(
+    items.map((item) => item.category?.trim()).filter(Boolean),
+  ).size
+  const facts = buildStoreFacts({
+    city: store.city,
+    neighborhood: store.neighborhood,
+    countryLabel,
+    rubric: rubricLabel,
+    productCount: items.length,
+    aisleCount,
+    prepTimeMinutes: store.prep_time_minutes,
+  })
 
   return (
     <div className="min-h-svh">
       <SiteHeader />
-
-      {/* Brand header */}
-      <section className="border-b border-border/60 bg-card/30">
-        <div className="mx-auto max-w-6xl px-4 py-10">
-          <Link
-            href="/"
-            className="mb-6 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground transition-colors hover:text-accent"
-          >
-            ← {copy.store.back}
-          </Link>
-          <div className="flex items-center gap-5">
-            <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-muted">
-              {logoUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={logoUrl}
-                  alt={storeName}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center font-serif text-2xl text-muted-foreground">
-                  {storeName.slice(0, 2).toUpperCase()}
-                </div>
-              )}
-            </div>
-            <div className="flex min-w-0 flex-col gap-1">
-              <h1 className="font-serif text-4xl leading-none tracking-tight">
-                {storeName}
-              </h1>
-              {description && (
-                <p className="max-w-xl text-sm text-muted-foreground">
-                  {description}
-                </p>
-              )}
-              <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-                {items.length} {copy.store.products}
-                {country ? ` · ${country}` : ""}
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Catalog */}
-      <section className="mx-auto max-w-6xl px-4 py-10">
-        {items.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/60 bg-card/40 px-6 py-20 text-center">
-            <p className="text-sm text-muted-foreground">{copy.store.empty}</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
-            {items.map((p) => (
-              <ProductCard key={p.id} product={p} />
-            ))}
-          </div>
-        )}
-      </section>
+      <main className="mx-auto max-w-7xl px-4 pb-16 sm:px-6 lg:px-8">
+        <StoreFachada name={store.name} logoUrl={store.logo_url} bannerUrl={store.banner_url}
+          rubric={rubricLabel}
+          byline={byline || null} description={store.description}
+          facts={facts}
+          backHref="/" backLabel="Mercado" />
+        <StoreCatalog products={items} storeName={store.name}
+          initialAisle={typeof query.pasillo === "string" ? query.pasillo : ""}
+          initialSearch={typeof query.q === "string" ? query.q : ""} />
+      </main>
     </div>
   )
 }

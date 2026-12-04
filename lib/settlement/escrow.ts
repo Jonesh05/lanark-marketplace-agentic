@@ -280,7 +280,8 @@ export async function verifyDepositOnChain(
     if (state === null) {
       return { verified: false, state: null, error: "escrow_state_unreadable" }
     }
-    if (state < EscrowState.Funded) {
+    // Strictly require State.Funded (1) — reject Created (0), Released (2), Refunded (3), or Disputed (4).
+    if (state !== EscrowState.Funded) {
       return { verified: false, state: state as EscrowState, error: "escrow_not_funded" }
     }
 

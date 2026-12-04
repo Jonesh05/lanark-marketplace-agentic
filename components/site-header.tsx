@@ -2,16 +2,7 @@ import Link from "next/link"
 import { createClient } from "@/lib/supabase/server"
 import { Button } from "@/components/ui/button"
 import { signOut } from "@/app/actions/auth"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
-import { shortAddress } from "@/lib/format"
+import { SiteHeaderAccountMenu } from "@/components/site-header-account-menu"
 import { WalletPill } from "@/components/wallet-pill"
 import { AgentPulse } from "@/components/agent-pulse"
 import { HeaderCartLink } from "@/components/mobile-bottom-nav"
@@ -69,11 +60,11 @@ export async function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/60 bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/60">
-      <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
+      <div className="mx-auto flex h-16 max-w-7xl items-center gap-3 px-4 sm:gap-6 sm:px-6 lg:px-8">
         {/* Official LANARK Monogram & Wordmark */}
         <Link
           href={role === "shopkeeper" ? "/dashboard" : "/"}
-          className="group flex items-center gap-2.5"
+          className="group flex min-h-11 shrink-0 items-center gap-2.5"
         >
           <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-border/80 bg-card p-1 text-[#F5F5F5] transition-transform duration-300 group-hover:scale-105">
             <LanarkLogo size={20} className="text-[#F5F5F5]" />
@@ -85,7 +76,7 @@ export async function SiteHeader() {
           </div>
         </Link>
 
-        <nav className="hidden items-center gap-5 text-xs text-muted-foreground sm:flex">
+        <nav aria-label="Navegación principal" className="hidden items-center gap-5 text-sm text-muted-foreground sm:flex [&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center">
           {role === "shopkeeper" ? (
             <>
               <Link
@@ -110,16 +101,13 @@ export async function SiteHeader() {
           ) : (
             <>
               <Link href="/" className="transition-colors hover:text-foreground">
-                Marketplace
+                Explorar
+              </Link>
+              <Link href="/app" className="transition-colors hover:text-foreground">
+                Agente
               </Link>
               {user && (
                 <>
-                  <Link
-                    href="/app"
-                    className="transition-colors hover:text-foreground"
-                  >
-                    Chat
-                  </Link>
                   <Link
                     href="/dashboard"
                     className="transition-colors hover:text-foreground"
@@ -135,7 +123,7 @@ export async function SiteHeader() {
         <div className="ml-auto flex items-center gap-2">
           {!user ? (
             <div className="flex items-center gap-2">
-              <Button asChild size="sm" className="h-8">
+              <Button asChild size="sm" className="min-h-11 px-4">
                 <Link href="/auth/login">Ingresar</Link>
               </Button>
             </div>
@@ -149,67 +137,14 @@ export async function SiteHeader() {
               )}
               <AgentPulse />
               <WalletPill address={primaryAddress} />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button className="flex items-center gap-2 rounded-full border border-border/60 px-2 py-1 text-[11px] hover:bg-accent/10">
-                    <Avatar className="h-6 w-6">
-                      <AvatarFallback className="bg-accent text-[10px] text-accent-foreground">
-                        {(displayName ?? "U").slice(0, 2).toUpperCase()}
-                      </AvatarFallback>
-                    </Avatar>
-                    <span className="hidden font-mono sm:inline">
-                      {primaryAddress
-                        ? shortAddress(primaryAddress)
-                        : (displayName ?? "")}
-                    </span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-muted-foreground">
-                      {role}
-                    </span>
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56">
-                  <DropdownMenuLabel className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                    {primaryAddress ? shortAddress(primaryAddress) : "Sesión Activa"}
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem asChild>
-                    <Link href="/app">Chat</Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/dashboard">
-                      {role === "shopkeeper" ? "Mi tienda" : "Dashboard"}
-                    </Link>
-                  </DropdownMenuItem>
-                  {role !== "shopkeeper" ? (
-                    <>
-                      <DropdownMenuItem asChild>
-                        <Link href="/cart">{copy.cart.navLabel}</Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild>
-                        <Link href="/favorites">{copy.favorites.navLabel}</Link>
-                      </DropdownMenuItem>
-                    </>
-                  ) : (
-                    <DropdownMenuItem asChild>
-                      <Link href="/profile/seller">Configuración de Tienda</Link>
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem asChild>
-                    <Link href="/wallet">Wallet</Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/profile">Profile</Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <form action={signOut}>
-                    <DropdownMenuItem asChild>
-                      <button type="submit" className="w-full text-left">
-                        Cerrar sesión
-                      </button>
-                    </DropdownMenuItem>
-                  </form>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <SiteHeaderAccountMenu
+                displayName={displayName ?? "User"}
+                role={role ?? "client"}
+                primaryAddress={primaryAddress}
+                cartLabel={copy.cart.navLabel}
+                favoritesLabel={copy.favorites.navLabel}
+                signOutAction={signOut}
+              />
             </>
           )}
         </div>

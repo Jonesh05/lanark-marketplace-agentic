@@ -1,29 +1,43 @@
 "use client"
 
-import { useState, useRef, useEffect, useId } from "react"
+import { useState, useRef, useEffect, useId, type SVGProps } from "react"
 import Link from "next/link"
 import { useChat } from "@ai-sdk/react"
 import { DefaultChatTransport, type UIMessage } from "ai"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import { ArrowUp, Loader2, Sparkles, Wrench, Mic, Square, Lock, X } from "lucide-react"
+import { ChatIcon as Sparkles, CloseIcon as X } from "@/components/brand/icons"
 import { useVoiceInput } from "@/hooks/use-voice-input"
 import { extractAuthorizedOrderId } from "@/components/agent-checkout-settle"
 
+function ChatGlyph({ kind, ...props }: SVGProps<SVGSVGElement> & { kind: "send" | "loading" | "mic" | "stop" | "lock" }) {
+  const paths = {
+    send: <path d="M12 19V5m-6 6 6-6 6 6" />,
+    loading: <path d="M20 12a8 8 0 1 1-8-8" />,
+    mic: <><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M6 11v1a6 6 0 0 0 12 0v-1M12 18v3m-3 0h6" /></>,
+    stop: <rect x="6" y="6" width="12" height="12" rx="1" />,
+    lock: <><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></>,
+  }
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>{paths[kind]}</svg>
+}
+const ArrowUp = (props: SVGProps<SVGSVGElement>) => <ChatGlyph kind="send" {...props} />
+const Loader2 = (props: SVGProps<SVGSVGElement>) => <ChatGlyph kind="loading" {...props} />
+const Mic = (props: SVGProps<SVGSVGElement>) => <ChatGlyph kind="mic" {...props} />
+const Square = (props: SVGProps<SVGSVGElement>) => <ChatGlyph kind="stop" {...props} />
+const Lock = (props: SVGProps<SVGSVGElement>) => <ChatGlyph kind="lock" {...props} />
+
 const SUGGESTIONS_BY_ROLE: Record<"client" | "shopkeeper", string[]> = {
   client: [
-    "Hazme la compra de un producto de la tienda",
-    "¿Qué productos tienen disponibles hoy?",
-    "Compra mi carrito automáticamente",
-    "Muéstrame el estado de mi pedido",
-    "¿Cuál es mi saldo en USDm?",
+    "Armar un pedido rápido",
+    "Repetir mi último pedido",
+    "Ver categorías disponibles",
+    "¿Cómo pago con x402 o PSE?",
   ],
   shopkeeper: [
-    "List my live inventory",
-    "Update the price of my MacBook to 8,500,000 COP",
-    "Set the stock of my first product to 10",
-    "Show me pending offers on my listings",
-    "Create a new product: 'Laptop Stand' for $49.99 USD",
+    "Subir lista de productos",
+    "Resumen de caja y garantía",
+    "Productos con stock bajo",
+    "Ver mis pedidos pendientes",
   ],
 }
 
@@ -43,6 +57,15 @@ interface ChatPartShape {
     requiresAuth?: boolean
     message?: string
     fallbackUsed?: boolean
+    noMatch?: boolean
+    vagueQuery?: boolean
+    searchedQuery?: string
+    x402Endpoint?: string
+    manualCheckoutUrl?: string
+    minipayAddCashUrl?: string
+    amountUSDM?: string
+    amountCOPm?: string
+    alreadyPaid?: boolean
     orderId?: string
     purchaseRef?: string
     prepTimeMinutes?: number
@@ -51,6 +74,10 @@ interface ChatPartShape {
     total_USDM?: string | number
     total_COPM?: string | number
     orders?: ChatOrderSummaryItem[]
+    items?: unknown[]
+    quantity?: number
+    addedQuantity?: number
+    prompts?: string[]
   }
 }
 
@@ -254,14 +281,17 @@ export function ChatUI({
               </div>
               <div className="flex flex-col gap-2">
                 <h2 className="font-serif text-3xl tracking-tight">
-                  How can the agent help?
+                  ¿Qué necesitas resolver?
                 </h2>
                 <p className="text-sm text-muted-foreground">
-                  Ask about listings, place offers, or check on-chain balances.
-                  The agent uses your{" "}
-                  {isGuest ? "guest discovery" : "signed-in"} role:{" "}
+                  {role === "shopkeeper"
+                    ? "Consulta tu inventario, revisa ventas o prepara un cambio de precio."
+                    : "Encuentra productos, compara precios y consulta tus pedidos."}{" "}
+                  <span className="sr-only">
+                  Acceso:{" "}
                   <span className="font-mono uppercase tracking-widest text-accent">
-                    {isGuest ? "guest · client" : role}
+                    {isGuest ? "visitante" : role === "shopkeeper" ? "comerciante" : "comprador"}
+                  </span>
                   </span>
                 </p>
               </div>
@@ -284,19 +314,22 @@ export function ChatUI({
               key={m.id}
               message={m}
               onAuthorizedOrder={onAuthorizedOrder}
+              onReply={(text) => sendMessage({ text })}
+              busy={isStreaming}
             />
           ))}
 
           {isStreaming && messages[messages.length - 1]?.role === "user" && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-3 w-3 animate-spin" />
-              Thinking…
+              Consultando…
             </div>
           )}
 
           {error && (
             <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-              <strong>Error:</strong> {error.message ?? String(error)}
+              No pudimos completar la respuesta. Revisa tu carrito antes de repetir una compra.
+              <Link href="/cart" className="ml-2 inline-flex min-h-11 items-center underline">Ver carrito</Link>
             </div>
           )}
         </div>
@@ -314,7 +347,7 @@ export function ChatUI({
                   submit()
                 }
               }}
-              placeholder={voice.listening ? "Escuchando tu voz…" : "Escribe o habla al agente…"}
+              placeholder={voice.listening ? "Escuchando tu voz…" : "¿En qué te ayudo?"}
               rows={1}
               aria-label="Mensaje para el agente"
               className="min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
@@ -362,7 +395,7 @@ export function ChatUI({
           </p>
 
           <p className="text-center font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-            voz · tools · supabase · viem · celo
+            Tú revisas el pedido y confirmas el pago.
           </p>
         </div>
       </div>
@@ -373,9 +406,13 @@ export function ChatUI({
 function Message({
   message,
   onAuthorizedOrder,
+  onReply,
+  busy,
 }: {
   message: UIMessage
   onAuthorizedOrder?: (orderId: string) => void
+  onReply: (text: string) => void
+  busy: boolean
 }) {
   const isUser = message.role === "user"
   const parts = (message.parts ?? []) as ChatPartShape[]
@@ -387,35 +424,84 @@ function Message({
   const toolParts = parts.filter(
     (p) => typeof p.type === "string" && p.type.startsWith("tool-"),
   )
+  const lastPurchase = [...toolParts].reverse().find((part) =>
+    part.type === "tool-addToCart" || part.type === "tool-checkoutCart",
+  )
+  const purchaseFailed = lastPurchase && !lastPurchase.output?.requiresAuth &&
+    lastPurchase.output?.error !== "delivery_details_incomplete" &&
+    (lastPurchase.state === "output-error" || Boolean(lastPurchase.output?.error) || lastPurchase.output?.ok === false)
 
   return (
     <div
       className={`flex flex-col gap-2 ${isUser ? "items-end" : "items-start"}`}
     >
       {toolParts.map((p, i) => (
-        <ToolPart key={i} part={p} onAuthorizedOrder={onAuthorizedOrder} />
+        <ToolPart key={i} part={p} onAuthorizedOrder={onAuthorizedOrder} onReply={onReply} busy={busy} />
       ))}
       {text && (
         <div
-          className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+          className={`min-w-0 max-w-[95%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-base leading-relaxed [overflow-wrap:anywhere] sm:max-w-[85%] ${
             isUser
               ? "bg-foreground text-background"
               : "bg-card text-foreground"
           }`}
         >
-          {text}
+          {isUser ? text : <SafeAssistantText text={purchaseFailed
+            ? "No pude confirmar esta acción. Revisa el carrito con las opciones de arriba antes de continuar; no se confirmó ningún pago."
+            : text} />}
         </div>
       )}
     </div>
   )
 }
 
+/** Text only: no raw HTML, image loads, or arbitrary model-authored links. */
+export function SafeAssistantText({ text }: { text: string }) {
+  const clean = text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_match, label: string) => /imagen|image|foto/i.test(label) ? "" : label)
+    .replace(/https?:\/\/[^\s<>]+/g, "")
+  return <>{clean.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
+    part.startsWith("**") && part.endsWith("**")
+      ? <strong key={index} className="font-semibold">{part.slice(2, -2)}</strong>
+      : <span key={index}>{part}</span>,
+  )}</>
+}
+
+interface CatalogChoice {
+  id: string
+  title: string
+  priceLabel: string
+  storeName: string | null
+  stock: number
+  price: number
+  purchasable: boolean
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function catalogChoices(items: unknown[] | undefined): CatalogChoice[] {
+  return (Array.isArray(items) ? items : []).flatMap((item) => {
+    if (!item || typeof item !== "object") return []
+    const row = item as Record<string, unknown>
+    if (typeof row.id !== "string" || !UUID.test(row.id) || typeof row.title !== "string" ||
+      typeof row.priceLabel !== "string" || typeof row.price !== "number" || !Number.isFinite(row.price) ||
+      typeof row.stock !== "number" || !Number.isSafeInteger(row.stock)) return []
+    return [{ id: row.id, title: row.title, priceLabel: row.priceLabel, price: row.price,
+      stock: row.stock, purchasable: row.purchasable === true,
+      storeName: typeof row.storeName === "string" ? row.storeName : null }]
+  })
+}
+
 function ToolPart({
   part,
   onAuthorizedOrder,
+  onReply,
+  busy,
 }: {
   part: ChatPartShape
   onAuthorizedOrder?: (orderId: string) => void
+  onReply: (text: string) => void
+  busy: boolean
 }) {
   const name = String(part.type ?? "").replace(/^tool-/, "")
   const state = part.state ?? "input-available"
@@ -427,14 +513,15 @@ function ToolPart({
     listCategories: "Revisando categorías",
     addToCart: "Agregando a tu carrito",
     viewCart: "Revisando tu carrito",
-    buyNowDirect: "Preparando compra inmediata",
+    reviewDeliveryAddress: "Revisando datos de entrega",
     checkoutCart: "Creando tu orden",
     authorizeOrder: "Autorizando el pago",
+    prepareX402Checkout: "Preparando pago x402",
     confirmOrder: "Confirmando tu orden",
-    placeOffer: "Enviando tu oferta",
-    getMyOffers: "Consultando tus ofertas",
+    placeOffer: "Las contraofertas ya no están disponibles",
+    getMyOffers: "Consultando el historial de ofertas",
     getMyOrders: "Consultando tus pedidos",
-    decideOffer: "Respondiendo la oferta",
+    decideOffer: "Las contraofertas ya no están disponibles",
     listMyInventory: "Revisando tu inventario",
     createProduct: "Publicando producto",
     updateProduct: "Actualizando producto",
@@ -447,7 +534,7 @@ function ToolPart({
     analyzeMargins: "Analizando márgenes",
     getStockVelocity: "Evaluando rotación de inventario",
     getPricingBandAdvice: "Calculando banda de precios",
-    getSettlementConversionMetrics: "Auditando liquidación on-chain",
+    getSettlementConversionMetrics: "Revisando pagos confirmados",
   }
   const label = labels[name] ?? "Procesando"
 
@@ -458,35 +545,23 @@ function ToolPart({
   const isError = !requiresAuth && (state === "output-error" || Boolean(out?.error))
 
   const isOrderTool =
-    part.type === "tool-buyNowDirect" ||
     part.type === "tool-checkoutCart" ||
-    part.type === "tool-authorizeOrder"
-  const orderId = out?.orderId ?? out?.orders?.[0]?.orderId
-  const showOrderCard =
-    isOrderTool &&
-    state === "output-available" &&
-    out?.ok === true &&
-    Boolean(orderId)
-
-  const purchaseRef =
-    out?.purchaseRef ??
-    out?.orders?.[0]?.purchaseRef ??
-    (orderId ? "LNK-" + String(orderId).slice(0, 8).toUpperCase() : "")
-  const prepTimeMinutes = out?.prepTimeMinutes ?? 30
-  const storeName = out?.storeName ?? "Comercio Verificado"
-  const orderDate =
-    out?.orderDate ??
-    new Date().toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })
-  const totalUsdm = out?.total_USDM ?? out?.orders?.[0]?.total_USDM
-  const totalCopm = out?.total_COPM
+    part.type === "tool-authorizeOrder" ||
+    part.type === "tool-prepareX402Checkout"
+  const orders = (out?.orders ?? (out?.orderId ? [{ orderId: out.orderId, purchaseRef: out.purchaseRef }] : []))
+    .filter((order) => typeof order.orderId === "string" && UUID.test(order.orderId))
+  const showOrderCard = isOrderTool && state === "output-available" && out?.ok === true
+  const choices = name === "searchProducts" && state === "output-available" && !isError
+    ? catalogChoices(out?.items) : []
+  const isVagueSearch = name === "searchProducts" && Boolean(out?.vagueQuery)
+  const isNoMatchSearch = name === "searchProducts" && Boolean(out?.noMatch)
 
   return (
-    <div className="flex max-w-[85%] flex-col gap-2">
-      <div className="rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-xs">
+    <div className="flex w-full min-w-0 max-w-2xl flex-col gap-3">
+      <div className="border-l-2 border-accent/50 px-3 py-2 text-sm">
         <div className="flex items-center gap-1.5 text-muted-foreground">
-          <Wrench className="h-3 w-3" />
-          <span className="text-[11px] text-foreground">{label}</span>
-          <span className="font-mono text-[9px] uppercase tracking-widest text-accent">
+          <span className="text-sm text-foreground">{label}</span>
+          <span className="text-xs text-accent">
             {state === "output-available"
               ? requiresAuth
                 ? "requiere ingreso"
@@ -500,65 +575,98 @@ function ToolPart({
         </div>
       </div>
 
-      {showOrderCard && orderId && (
-        <div className="flex flex-col gap-3 rounded-2xl border border-accent/50 bg-card/90 p-4 text-xs shadow-md">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
-            <span className="rounded-full bg-accent/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-accent">
-              ORDEN GENERADA · {purchaseRef}
-            </span>
-            <span className="font-mono text-[10px] text-muted-foreground">
-              ⏱ Tiempo estimado: ~{prepTimeMinutes} min
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-1.5 text-[11px] sm:grid-cols-3">
-            <div className="flex flex-col">
-              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Tienda
-              </span>
-              <span className="font-medium text-foreground">{storeName}</span>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Fecha
-              </span>
-              <span className="font-medium text-foreground">{orderDate}</span>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Total
-              </span>
-              <span className="font-mono font-semibold text-foreground">
-                {totalUsdm !== undefined ? `${totalUsdm} USDm` : "Pendiente"}
-                {totalCopm !== undefined ? ` / ${totalCopm}` : ""}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1 rounded-xl border border-border/50 bg-background/60 p-2.5 text-[11px] text-muted-foreground">
-            <span>✓ Vendedor notificado (venta en preparación)</span>
-            <span>📲 SMS / WhatsApp enviado a tu número registrado</span>
-            <span>🔓 Orden liberada para pago único (sin duplicados)</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button asChild size="sm" className="h-8 text-xs">
-              <Link href={"/dashboard?pay=" + orderId}>
-                Ir a Pagar Orden ({purchaseRef}) ↗
-              </Link>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 border-accent/40 text-xs"
-              onClick={() => onAuthorizedOrder?.(orderId)}
-            >
-              Pagar Aquí Ahora
-            </Button>
-          </div>
+      {choices.length > 0 && (
+        <ol aria-label="Productos encontrados" className="divide-y divide-border border-y border-border">
+          {choices.map((product, index) => (
+            <li key={product.id} className="min-w-0 py-4">
+              <p className="mb-1 text-sm text-muted-foreground">Opción {index + 1} · {product.storeName || "Tienda sin nombre publicado"}</p>
+              <Link href={`/marketplace/${product.id}`} className="inline-flex min-h-11 items-center break-words text-base font-medium underline-offset-4 hover:underline">{product.title}</Link>
+              <p className="mt-1 break-words text-xl font-semibold">{product.priceLabel}</p>
+              <div className="mt-3 flex flex-wrap gap-3">
+                <button type="button" disabled={busy || !product.purchasable}
+                  onClick={() => onReply(`Elijo la opción ${index + 1}: «${product.title}»${product.storeName ? ` de «${product.storeName}»` : ""}. Quiero 1 unidad.`)}
+                  className="min-h-11 rounded-lg bg-accent px-4 text-sm font-medium text-accent-foreground disabled:opacity-50">
+                  {product.purchasable ? "Elegir 1 unidad" : product.price <= 0 ? "Precio no disponible" : "No disponible"}
+                </button>
+                <Link href={`/marketplace/${product.id}`} className="inline-flex min-h-11 items-center text-sm underline underline-offset-4">Ver producto</Link>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {name === "searchProducts" && state === "output-available" && !isError && choices.length === 0 && (
+        <div className="rounded-lg border border-border/60 bg-card/40 px-3.5 py-2.5 text-sm text-muted-foreground">
+          {isVagueSearch ? (
+            <p>Indícame qué artículo, marca o categoría te interesa buscar (o pídelo como «ver categorías»).</p>
+          ) : isNoMatchSearch ? (
+            <p>
+              No hay coincidencias publicadas para{out?.searchedQuery ? ` «${out.searchedQuery}»` : " esa búsqueda"} en este momento.
+            </p>
+          ) : (
+            <p>No encontramos productos con esos filtros. Prueba otro nombre.</p>
+          )}
         </div>
       )}
+      {isError && (
+        <div role="status" className="text-sm leading-relaxed text-muted-foreground">
+          <p>No se completó esta acción. {name === "addToCart" ? "Revisa las unidades de tu carrito antes de volver a agregar el producto. No necesitas enviar tu dirección otra vez." : "Revisa la información antes de continuar."}</p>
+          {(name === "addToCart" || name === "checkoutCart" || name === "viewCart") && (
+            <div className="mt-2 flex flex-wrap gap-4">
+              <Link href="/cart" className="inline-flex min-h-11 items-center text-accent underline underline-offset-4">Abrir carrito</Link>
+              <button type="button" disabled={busy} onClick={() => onReply("Revisa mi carrito y dime las cantidades actuales. No agregues más productos ni crees una orden todavía.")} className="min-h-11 text-accent underline underline-offset-4 disabled:opacity-50">Revisar aquí</button>
+            </div>
+          )}
+        </div>
+      )}
+      {name === "addToCart" && out?.ok === true && (
+        <p role="status" className="text-sm">{out.addedQuantity} {out.addedQuantity === 1 ? "unidad agregada" : "unidades agregadas"}. <Link href="/cart" className="inline-flex min-h-11 items-center text-accent underline underline-offset-4">Revisar carrito</Link></p>
+      )}
+      {(name === "reviewDeliveryAddress" || out?.error === "delivery_details_incomplete") && state === "output-available" && (
+        <div className="text-sm leading-relaxed text-muted-foreground">
+          {out?.prompts?.map((prompt, index) => <p key={index} className="mb-2 text-base text-foreground">{prompt}</p>)}
+          <p>Revisión de estructura únicamente; no confirma ubicación ni cobertura de entrega.</p>
+        </div>
+      )}
+      {showOrderCard && orders.map((order) => (
+        <div key={order.orderId} className="border-t border-border py-4">
+          <p className="text-base font-medium">
+            {out?.alreadyPaid ? "Pedido protegido en garantía" : "Pedido preparado"}
+            {order.purchaseRef ? ` · ${order.purchaseRef}` : ""}
+          </p>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {out?.alreadyPaid
+              ? "El depósito ya está asegurado en garantía on-chain."
+              : "El pago sigue pendiente. Elige cómo prefieres pagar: directo con Agente x402 / MiniPay o desde el checkout manual (incluyendo recarga por PSE)."}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-3">
+            {(name === "authorizeOrder" || name === "prepareX402Checkout") && !out?.alreadyPaid && onAuthorizedOrder && (
+              <button
+                type="button"
+                className="min-h-11 rounded-lg bg-accent px-4 text-sm font-medium text-accent-foreground hover:bg-accent/90"
+                onClick={() => onAuthorizedOrder(order.orderId!)}
+              >
+                Pagar con Agente x402 / MiniPay
+              </button>
+            )}
+            <Link
+              href={`/dashboard?pay=${order.orderId}`}
+              className="inline-flex min-h-11 items-center rounded-lg border border-border px-4 text-sm text-foreground hover:border-accent"
+            >
+              Checkout manual / PSE
+            </Link>
+            {out?.minipayAddCashUrl && !out?.alreadyPaid && (
+              <a
+                href={out.minipayAddCashUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center text-sm text-accent underline underline-offset-4"
+              >
+                Recargar MiniPay ↗
+              </a>
+            )}
+          </div>
+        </div>
+      ))}
 
       {requiresAuth && (
         <div className="flex flex-col gap-2.5 rounded-xl border border-accent/40 bg-accent/10 p-3.5 text-xs">

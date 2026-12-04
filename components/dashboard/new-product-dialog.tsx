@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -23,14 +24,17 @@ export function NewProductDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button className="h-10 gap-2">
+        <Button className="h-11 gap-2">
           <Plus className="h-4 w-4" />
-          New listing
+          Nuevo producto
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-serif text-2xl">Add a listing</DialogTitle>
+          <DialogTitle className="font-serif text-2xl">Publicar un producto</DialogTitle>
+          <DialogDescription>
+            Revisa el precio y las unidades. Al publicar, el producto será visible para compradores.
+          </DialogDescription>
         </DialogHeader>
         <form
           action={(fd) => {
@@ -38,7 +42,7 @@ export function NewProductDialog() {
               const res = await createProduct(fd)
               if (!res.ok) toast.error(res.error)
               else {
-                toast.success("Listing live.")
+                toast.success("Tu producto está publicado.")
                 setOpen(false)
               }
             })
@@ -46,20 +50,20 @@ export function NewProductDialog() {
           className="flex flex-col gap-4"
         >
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="title" className="text-[11px] uppercase tracking-widest text-muted-foreground">Title</Label>
+            <Label htmlFor="title" className="text-sm text-muted-foreground">Nombre del producto</Label>
             <Input id="title" name="title" required maxLength={120} />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="description" className="text-[11px] uppercase tracking-widest text-muted-foreground">Description</Label>
+            <Label htmlFor="description" className="text-sm text-muted-foreground">Descripción</Label>
             <Textarea id="description" name="description" rows={3} maxLength={800} />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="image_url" className="text-[11px] uppercase tracking-widest text-muted-foreground">Image URL</Label>
+            <Label htmlFor="image_url" className="text-sm text-muted-foreground">Enlace a la fotografía</Label>
             <Input id="image_url" name="image_url" type="url" placeholder="https://…" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="price" className="text-[11px] uppercase tracking-widest text-muted-foreground">Price (COP)</Label>
+              <Label htmlFor="price" className="text-sm text-muted-foreground">Precio en pesos (COP)</Label>
               <Input
                 id="price"
                 name="price"
@@ -70,7 +74,7 @@ export function NewProductDialog() {
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="stock" className="text-[11px] uppercase tracking-widest text-muted-foreground">Stock</Label>
+              <Label htmlFor="stock" className="text-sm text-muted-foreground">Unidades disponibles</Label>
               <Input
                 id="stock"
                 name="stock"
@@ -83,7 +87,7 @@ export function NewProductDialog() {
             </div>
           </div>
           <Button type="submit" disabled={pending} className="h-11">
-            {pending ? "Listing…" : "List item"}
+            {pending ? "Publicando…" : "Publicar producto"}
           </Button>
         </form>
       </DialogContent>

@@ -1,5 +1,42 @@
-import type { Order, OrderStatus, FulfillmentStatus } from "@/lib/types"
-import type { Address } from "viem"
+import type { EvmAddress } from "@/domain/value-objects/chain-primitives"
+
+export type DomainOrderStatus =
+  | "preinscribed"
+  | "pending"
+  | "awaiting_settlement"
+  | "confirmed"
+  | "escrowed"
+  | "settled"
+  | "paid"
+  | "disputed"
+  | "refunded"
+  | "cancelled"
+  | "canceled"
+  | "failed"
+  | string
+
+export type DomainFulfillmentStatus =
+  | "pending_review"
+  | "accepted"
+  | "preparing"
+  | "ready_for_pickup"
+  | "dispatched"
+  | "shipped"
+  | "delivered"
+  | "cancelled"
+  | string
+
+export interface DomainOrder {
+  id: string
+  client_id: string
+  shopkeeper_id: string
+  status: DomainOrderStatus
+  fulfillment_status?: DomainFulfillmentStatus | null
+  amount_USDM_wei?: string | null
+  total_USDM_wei?: string | null
+  escrow_address?: string | null
+  purchase_ref?: string | null
+}
 
 export interface CreateOrderParams {
   clientId: string
@@ -23,26 +60,26 @@ export interface CreateOrderParams {
 }
 
 export interface OrderRepositoryPort {
-  findById(orderId: string): Promise<Order | null>
-  findByOrderRef?(orderRef: string): Promise<Order | null>
-  findActiveByShopkeeper?(shopkeeperId: string): Promise<Order[]>
-  findActiveByClient?(clientId: string): Promise<Order[]>
-  save(order: Order): Promise<void>
-  createOrder?(params: CreateOrderParams): Promise<Order>
+  findById(orderId: string): Promise<DomainOrder | null>
+  findByOrderRef?(orderRef: string): Promise<DomainOrder | null>
+  findActiveByShopkeeper?(shopkeeperId: string): Promise<DomainOrder[]>
+  findActiveByClient?(clientId: string): Promise<DomainOrder[]>
+  save(order: DomainOrder): Promise<void>
+  createOrder?(params: CreateOrderParams): Promise<DomainOrder>
   updateStatus(
     orderId: string,
-    status: OrderStatus,
+    status: DomainOrderStatus,
     metadata?: {
       txHash?: string
       depositTxHash?: string
       releaseTxHash?: string
-      escrowAddress?: Address | string
+      escrowAddress?: EvmAddress | string
       [key: string]: unknown
     },
   ): Promise<void>
   updateFulfillmentStatus?(
     orderId: string,
-    fulfillmentStatus: FulfillmentStatus,
+    fulfillmentStatus: DomainFulfillmentStatus,
     actorId: string,
   ): Promise<void>
 }

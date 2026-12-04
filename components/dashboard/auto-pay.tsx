@@ -8,7 +8,9 @@ function AutoPayInner() {
   const router = useRouter()
   const params = useSearchParams()
   const orderId = params.get("pay")
-  if (!orderId) return null
+  const method = params.get("method")
+  // Never fire Web3 wallet settlement automatically when the buyer chose manual PSE checkout.
+  if (!orderId || method === "pse") return null
 
   return (
     <div className="mx-auto max-w-6xl px-4 pt-4">

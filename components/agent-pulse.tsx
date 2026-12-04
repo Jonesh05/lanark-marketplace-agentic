@@ -20,6 +20,27 @@ const BACKOFF_MS = [15_000, 30_000, 60_000] as const
 const ACTIVE_WINDOW_MS = 60_000
 const MAX_CONSECUTIVE_ERRORS = 3
 
+const KIND_LABELS: Record<string, string> = {
+  search_products: "Buscando catálogo",
+  list_categories: "Revisando categorías",
+  add_to_cart: "Carrito",
+  view_cart: "Revisando carrito",
+  checkout_cart: "Creando pedido",
+  authorize_order: "Autorizando pago",
+  prepare_x402_checkout: "Pago x402",
+  get_USDM_balance: "Consultando saldo",
+  get_my_orders: "Tus pedidos",
+  get_my_offers: "Historial",
+  get_store_performance: "Analítica tienda",
+}
+
+const STEP_LABELS: Record<Action["step"], string> = {
+  decide: "analizando",
+  execute: "activo",
+  confirm: "listo",
+  error: "atención",
+}
+
 /**
  * Live indicator of recent agent activity. Polls /api/trace and pulses
  * green when fresh actions land. Makes the agentic operation visible
@@ -127,10 +148,10 @@ export function AgentPulse() {
         }`}
       />
       <span className="text-foreground">
-        {last ? last.kind.replace(/_/g, " ") : "agent idle"}
+        {last ? (KIND_LABELS[last.kind] ?? last.kind.replace(/_/g, " ")) : "Agente listo"}
       </span>
       {last && (
-        <span className="text-muted-foreground">{last.step}</span>
+        <span className="text-muted-foreground">{STEP_LABELS[last.step] ?? last.step}</span>
       )}
     </Link>
   )

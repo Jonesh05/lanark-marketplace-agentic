@@ -6,8 +6,17 @@ import { createClient } from "@/lib/supabase/server"
 import { SiteHeader } from "@/components/site-header"
 import { Button } from "@/components/ui/button"
 import { LanarkLogo } from "@/components/lanark-logo"
+import { StoreBrandLogo } from "@/components/store/store-brand-logo"
+import { StoreLogoField } from "@/components/store/store-logo-field"
+import { isBrandPresetUri } from "@/domain/value-objects/store-brand"
 import { ShopkeeperStoreSchema, CatalogItemSchema } from "@/lib/agent/tools"
 import { ShieldCheck, ArrowRight, CheckCircle2, Zap, Clock, MapPin } from "lucide-react"
+import { StoreLocationFields } from "@/components/location/store-location-fields"
+import {
+  getLocationAdapter,
+  toMunicipalitySummaries,
+} from "@/infrastructure/adapters/location"
+import type { MunicipalitySummary } from "@/lib/location/types"
 
 export const dynamic = "force-dynamic"
 
@@ -23,6 +32,12 @@ const RUBRO_OPTIONS = [
     rubro: "Tienda de Barrio, Minimercado o Supermercado",
     businessCategory: "Minimercado / Supermercado",
     legacyCategory: "bodega",
+  },
+  {
+    code: "4719",
+    rubro: "Variedades, Miscelánea y Comercio al por Menor",
+    businessCategory: "Variedades & Miscelánea",
+    legacyCategory: "otro",
   },
   {
     code: "4761",
@@ -64,17 +79,10 @@ const PREP_TIME_OPTIONS = [
   { minutes: 180, label: "Mismo día" },
 ] as const
 
+// Countries WITHOUT an official dataset wired yet keep a static short list.
+// Colombia is not here on purpose: its municipalities come from the DANE
+// DIVIPOLA snapshot through the department/municipality picker.
 const MAIN_CITIES = [
-  { country: "CO", city: "Bogotá" },
-  { country: "CO", city: "Medellín" },
-  { country: "CO", city: "Cali" },
-  { country: "CO", city: "Barranquilla" },
-  { country: "CO", city: "Bucaramanga" },
-  { country: "CO", city: "Cartagena" },
-  { country: "CO", city: "Pereira" },
-  { country: "CO", city: "Manizales" },
-  { country: "CO", city: "Santa Marta" },
-  { country: "CO", city: "Villavicencio" },
   { country: "MX", city: "Ciudad de México" },
   { country: "MX", city: "Guadalajara" },
   { country: "MX", city: "Monterrey" },
@@ -83,9 +91,14 @@ const MAIN_CITIES = [
   { country: "PE", city: "Cusco" },
 ] as const
 
+const RUBRO_CODE_ALIASES: Readonly<Record<string, InternalTaxCode>> = {
+  "8219": "4761",
+}
+
 function resolveRubroSelection(rawInput: string): (typeof RUBRO_OPTIONS)[number] {
   const cleaned = rawInput.trim()
-  const byCode = RUBRO_OPTIONS.find((opt) => opt.code === cleaned)
+  const canonicalCode = RUBRO_CODE_ALIASES[cleaned] ?? cleaned
+  const byCode = RUBRO_OPTIONS.find((opt) => opt.code === canonicalCode)
   if (byCode) return byCode
 
   const lower = cleaned.toLowerCase()
@@ -105,6 +118,126 @@ function formatPrepTimeBadge(minutes: number | null | undefined): string {
   return "Express 20-35 min"
 }
 
+type StoreLocationResolution =
+  | {
+      ok: true
+      city: string
+      departmentCode: string | null
+      municipalityCode: string | null
+    }
+  | { ok: false; error: string }
+
+/**
+ * Server-side validation of the submitted store location.
+ * Colombia: the municipality code must exist in the official snapshot and
+ * belong to the submitted department; `city` becomes the official display
+ * name (whatever text the client sent is ignored).
+ * Other countries (no official dataset yet): the merchant's text is kept.
+ */
+async function resolveStoreLocation(input: {
+  country: string
+  city: string
+  departmentCode: string
+  municipalityCode: string
+}): Promise<StoreLocationResolution> {
+  const locations = getLocationAdapter()
+  if (input.country !== locations.country) {
+    return { ok: true, city: input.city, departmentCode: null, municipalityCode: null }
+  }
+  if (
+    !/^[0-9]{2}$/.test(input.departmentCode) ||
+    !/^[0-9]{5}$/.test(input.municipalityCode)
+  ) {
+    return {
+      ok: false,
+      error: "Selecciona el departamento y el municipio de tu comercio.",
+    }
+  }
+  const municipality = await locations.getMunicipality(input.municipalityCode)
+  if (!municipality) {
+    return {
+      ok: false,
+      error: "El municipio seleccionado no está en la lista oficial. Elígelo de nuevo.",
+    }
+  }
+  if (municipality.departmentCode !== input.departmentCode) {
+    return {
+      ok: false,
+      error: "El municipio seleccionado no pertenece a ese departamento. Elígelo de nuevo.",
+    }
+  }
+  return {
+    ok: true,
+    city: municipality.name,
+    departmentCode: municipality.departmentCode,
+    municipalityCode: municipality.code,
+  }
+}
+
+// Postgres "undefined_column" and PostgREST "column not in schema cache".
+const UNDEFINED_COLUMN_CODES = new Set(["42703", "PGRST204"])
+
+/**
+ * Writes the DIVIPOLA codes in a SEPARATE update, after the main store write
+ * succeeded. The columns exist only once sql/2026_11_13_store_location.sql is
+ * applied, and saving a store must never fail because of that: a missing
+ * column (or any other failure here) is recorded as a warning and ignored.
+ * The warning carries the database error code only, no merchant data.
+ */
+async function writeStoreLocationCodes(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  ownerId: string,
+  codes: { departmentCode: string | null; municipalityCode: string | null },
+): Promise<void> {
+  const { error } = await supabase
+    .from("stores")
+    .update({
+      department_code: codes.departmentCode,
+      municipality_code: codes.municipalityCode,
+    })
+    .eq("owner_id", ownerId)
+  if (!error) return
+  if (UNDEFINED_COLUMN_CODES.has(error.code)) {
+    console.warn(
+      "[stores] department_code/municipality_code not saved: columns missing. Apply sql/2026_11_13_store_location.sql.",
+      { code: error.code },
+    )
+    return
+  }
+  console.warn("[stores] department_code/municipality_code not saved.", {
+    code: error.code,
+  })
+}
+
+/**
+ * Municipality to preselect in the picker: the stored code when it exists,
+ * otherwise the legacy city text when it names exactly one municipality.
+ */
+async function resolveStoredMunicipality(
+  country: string,
+  store: {
+    city?: string | null
+    municipality_code?: string | null
+    department_code?: string | null
+  } | null,
+): Promise<MunicipalitySummary | null> {
+  const locations = getLocationAdapter()
+  if (!store || country !== locations.country) return null
+  let municipality = store.municipality_code
+    ? await locations.getMunicipality(store.municipality_code)
+    : null
+  if (!municipality && store.city) {
+    const match = await locations.resolveMunicipality({
+      name: store.city,
+      departmentCode: store.department_code,
+    })
+    if (match.status === "matched") municipality = match.municipality
+  }
+  if (!municipality) return null
+  const [summary] = await toMunicipalitySummaries(locations, [municipality])
+  return summary ?? null
+}
+
 const StoreProfileFormSchema = z.object({
   name: z
     .string()
@@ -115,9 +248,23 @@ const StoreProfileFormSchema = z.object({
     .string()
     .trim()
     .max(500, "La URL del logo es demasiado larga")
+    .refine(
+      (val) => val === "" || /^https?:\/\/.+/i.test(val) || isBrandPresetUri(val),
+      {
+        message: "El logo debe ser una URL válida (https://...) o una imagen subida",
+      },
+    ),
+  banner_url: z
+    .string()
+    .trim()
+    .max(500, "La URL de portada es demasiado larga")
     .refine((val) => val === "" || /^https?:\/\/.+/i.test(val), {
-      message: "El logo debe ser una URL válida (https://...)",
+      message: "La portada debe ser una URL válida (https://...) o una imagen subida",
     }),
+  description: z
+    .string()
+    .trim()
+    .max(400, "La descripción del comercio no debe superar 400 caracteres"),
   internal_tax_code: z.enum([
     "5611",
     "4711",
@@ -163,6 +310,8 @@ function extractStoreFormFields(formData: FormData) {
     formData.get("name") ?? formData.get("storeName") ?? "",
   ).trim()
   const rawLogoUrl = String(formData.get("logo_url") ?? "").trim()
+  const rawBannerUrl = String(formData.get("banner_url") ?? "").trim()
+  const rawDescription = String(formData.get("description") ?? "").trim()
   const rawRubroOrCode = String(
     formData.get("business_rubro") ??
       formData.get("rubro") ??
@@ -176,13 +325,11 @@ function extractStoreFormFields(formData: FormData) {
     .trim()
     .toUpperCase()
   const rawCustomCity = String(formData.get("custom_city") ?? "").trim()
-  const rawSelectedCity = String(formData.get("city") ?? "Bogotá").trim()
-  const resolvedCity =
-    rawCustomCity.length > 0
-      ? rawCustomCity
-      : rawSelectedCity.length > 0
-        ? rawSelectedCity
-        : "Bogotá"
+  const rawSelectedCity = String(formData.get("city") ?? "").trim()
+  // No default city: an empty value is rejected by validation instead.
+  const resolvedCity = rawCustomCity.length > 0 ? rawCustomCity : rawSelectedCity
+  const rawDepartmentCode = String(formData.get("department_code") ?? "").trim()
+  const rawMunicipalityCode = String(formData.get("municipality_code") ?? "").trim()
   const rawNeighborhood = String(formData.get("neighborhood") ?? "").trim()
   const prepTimeMinutes = parsePrepTimeMinutes(
     formData.get("prep_time_minutes"),
@@ -191,9 +338,13 @@ function extractStoreFormFields(formData: FormData) {
   return {
     rawName,
     rawLogoUrl,
+    rawBannerUrl,
+    rawDescription,
     resolvedRubro,
     rawCountry,
     resolvedCity,
+    rawDepartmentCode,
+    rawMunicipalityCode,
     rawNeighborhood,
     prepTimeMinutes,
   }
@@ -223,19 +374,37 @@ export async function saveStoreProfile(formData: FormData) {
   const {
     rawName,
     rawLogoUrl,
+    rawBannerUrl,
+    rawDescription,
     resolvedRubro,
     rawCountry,
     resolvedCity,
+    rawDepartmentCode,
+    rawMunicipalityCode,
     rawNeighborhood,
     prepTimeMinutes,
   } = extractStoreFormFields(formData)
 
+  // Location is validated on the server: for Colombia the municipality code
+  // must exist in the official snapshot and belong to the department.
+  const storeLocation = await resolveStoreLocation({
+    country: rawCountry,
+    city: resolvedCity,
+    departmentCode: rawDepartmentCode,
+    municipalityCode: rawMunicipalityCode,
+  })
+  if (!storeLocation.ok) {
+    redirect(`/profile/seller?error=${encodeURIComponent(storeLocation.error)}`)
+  }
+
   const parsed = StoreProfileFormSchema.safeParse({
     name: rawName,
     logo_url: rawLogoUrl,
+    banner_url: rawBannerUrl,
+    description: rawDescription,
     internal_tax_code: resolvedRubro.code,
     country: rawCountry,
-    city: resolvedCity,
+    city: storeLocation.city,
     neighborhood: rawNeighborhood,
     prep_time_minutes: prepTimeMinutes,
   })
@@ -249,6 +418,8 @@ export async function saveStoreProfile(formData: FormData) {
   const {
     name,
     logo_url,
+    banner_url,
+    description,
     internal_tax_code,
     country,
     city,
@@ -256,6 +427,8 @@ export async function saveStoreProfile(formData: FormData) {
     prep_time_minutes,
   } = parsed.data
   const logoValue = logo_url.length > 0 ? logo_url : null
+  const bannerValue = banner_url.length > 0 ? banner_url : null
+  const descriptionValue = description.length > 0 ? description : null
   const neighborhoodValue = neighborhood.length > 0 ? neighborhood : null
   const uniqueSlug = buildStoreSlug(name, user.id)
 
@@ -271,6 +444,8 @@ export async function saveStoreProfile(formData: FormData) {
       name,
       slug: uniqueSlug,
       logo_url: logoValue,
+      banner_url: bannerValue,
+      description: descriptionValue,
       business_rubro: resolvedRubro.rubro,
       internal_tax_code,
       business_category: resolvedRubro.rubro,
@@ -288,6 +463,7 @@ export async function saveStoreProfile(formData: FormData) {
         name,
         slug: uniqueSlug,
         logo_url: logoValue,
+        description: descriptionValue,
         country,
         active: true,
       })
@@ -304,6 +480,8 @@ export async function saveStoreProfile(formData: FormData) {
         name,
         slug: uniqueSlug,
         logo_url: logoValue,
+        banner_url: bannerValue,
+        description: descriptionValue,
         business_rubro: resolvedRubro.rubro,
         internal_tax_code,
         business_category: resolvedRubro.rubro,
@@ -324,6 +502,7 @@ export async function saveStoreProfile(formData: FormData) {
           name,
           slug: uniqueSlug,
           logo_url: logoValue,
+          description: descriptionValue,
           country,
           updated_at: new Date().toISOString(),
         })
@@ -336,6 +515,9 @@ export async function saveStoreProfile(formData: FormData) {
       }
     }
   }
+
+  // DIVIPOLA codes: separate write that can never fail the save.
+  await writeStoreLocationCodes(supabase, user.id, storeLocation)
 
   revalidatePath("/dashboard")
   revalidatePath("/profile/seller")
@@ -357,9 +539,13 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
   const {
     rawName: storeName,
     rawLogoUrl,
+    rawBannerUrl,
+    rawDescription,
     resolvedRubro,
     rawCountry,
     resolvedCity,
+    rawDepartmentCode,
+    rawMunicipalityCode,
     rawNeighborhood,
     prepTimeMinutes,
   } = extractStoreFormFields(formData)
@@ -368,12 +554,26 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
   const phone = String(formData.get("phone") ?? "").trim()
   const payoutAddress = String(formData.get("payoutAddress") ?? "").trim()
 
+  // Location is validated on the server: for Colombia the municipality code
+  // must exist in the official snapshot and belong to the department.
+  const storeLocation = await resolveStoreLocation({
+    country: rawCountry,
+    city: resolvedCity,
+    departmentCode: rawDepartmentCode,
+    municipalityCode: rawMunicipalityCode,
+  })
+  if (!storeLocation.ok) {
+    redirect(`/profile/seller?error=${encodeURIComponent(storeLocation.error)}`)
+  }
+
   const profileFieldsParsed = StoreProfileFormSchema.safeParse({
     name: storeName,
     logo_url: rawLogoUrl,
+    banner_url: rawBannerUrl,
+    description: rawDescription,
     internal_tax_code: resolvedRubro.code,
     country: rawCountry,
-    city: resolvedCity,
+    city: storeLocation.city,
     neighborhood: rawNeighborhood,
     prep_time_minutes: prepTimeMinutes,
   })
@@ -389,6 +589,8 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
     internal_tax_code,
     country,
     logo_url,
+    banner_url,
+    description,
     city,
     neighborhood,
     prep_time_minutes,
@@ -418,7 +620,6 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
     priceCents: number
     currency: "COP"
     priceUSDM: string
-    minNegotiationPct: number
     stock: number
   }> = []
 
@@ -431,9 +632,6 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
       formData.get(`item_${i}_price_USDM`) ?? "0.00",
     ).trim()
     const stock = parseInt(String(formData.get(`item_${i}_stock`) ?? "10"), 10)
-    const minNegotiationPct = parseFloat(
-      String(formData.get(`item_${i}_min_pct`) ?? "82"),
-    )
 
     if (title && priceCopRaw > 0) {
       const itemParsed = CatalogItemSchema.safeParse({
@@ -441,7 +639,6 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
         priceCents: Math.round(priceCopRaw * 100),
         currency: "COP",
         priceUSDM,
-        minNegotiationPct: Math.max(82, minNegotiationPct),
         stock: Math.max(0, stock),
       })
 
@@ -458,7 +655,6 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
         priceCents: Math.round(priceCopRaw * 100),
         currency: "COP",
         priceUSDM,
-        minNegotiationPct: Math.max(82, minNegotiationPct),
         stock: Math.max(0, stock),
       })
     }
@@ -489,8 +685,12 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
   // 4. Create or update store with unique slug (strictly scoped to owner_id = user.id)
   const uniqueSlug = buildStoreSlug(storeName, user.id)
   const logoValue = logo_url.length > 0 ? logo_url : null
+  const bannerValue = banner_url.length > 0 ? banner_url : null
   const neighborhoodValue = neighborhood.length > 0 ? neighborhood : null
-  const descriptionText = `${resolvedRubro.rubro} en ${neighborhoodValue ? `${neighborhoodValue}, ` : ""}${city} (${address})`
+  const descriptionText =
+    description.length > 0
+      ? description
+      : `${resolvedRubro.rubro} en ${neighborhoodValue ? `${neighborhoodValue}, ` : ""}${city}`
 
   const { data: existingStore } = await supabase
     .from("stores")
@@ -508,6 +708,7 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
         name: storeName,
         slug: uniqueSlug,
         logo_url: logoValue,
+        banner_url: bannerValue,
         business_rubro: resolvedRubro.rubro,
         internal_tax_code,
         business_category: resolvedRubro.rubro,
@@ -553,6 +754,7 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
         name: storeName,
         slug: uniqueSlug,
         logo_url: logoValue,
+        banner_url: bannerValue,
         business_rubro: resolvedRubro.rubro,
         internal_tax_code,
         business_category: resolvedRubro.rubro,
@@ -582,6 +784,9 @@ export async function submitShopkeeperOnboarding(formData: FormData) {
         .eq("owner_id", user.id)
     }
   }
+
+  // 4b. DIVIPOLA codes: separate write that can never fail onboarding.
+  await writeStoreLocationCodes(supabase, user.id, storeLocation)
 
   // 5. Batch insert initial catalog
   const productRows = items.map((it) => ({
@@ -665,10 +870,10 @@ export default async function SellerProfilePage({
       ? store.country.toUpperCase()
       : "CO"
 
-  const defaultCity = store?.city?.trim() || "Bogotá"
-  const isPresetCity = MAIN_CITIES.some(
-    (c) => c.city.toLowerCase() === defaultCity.toLowerCase(),
-  )
+  // No default city: the inputs show a placeholder until the merchant chooses.
+  const defaultCity: string = store?.city?.trim() ?? ""
+  const defaultMunicipality = await resolveStoredMunicipality(defaultCountry, store)
+  const displayCity = defaultMunicipality?.name ?? defaultCity
   const defaultNeighborhood = store?.neighborhood?.trim() ?? ""
   const defaultPrepMinutes: 30 | 45 | 180 =
     store?.prep_time_minutes === 45
@@ -690,18 +895,12 @@ export default async function SellerProfilePage({
         <main className="mx-auto flex max-w-4xl flex-col gap-8 px-4 py-12">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border/60 pb-6">
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-accent/40 bg-accent/10 text-accent">
-                {store.logo_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={store.logo_url}
-                    alt={store.name}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <LanarkLogo size={28} className="text-accent" />
-                )}
-              </div>
+              <StoreBrandLogo
+                name={store.name}
+                logoUrl={store.logo_url}
+                rubric={displayRubroBadge}
+                size="sm"
+              />
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -714,7 +913,7 @@ export default async function SellerProfilePage({
                   )}
                   <span className="inline-flex items-center gap-1 rounded border border-border/60 bg-muted/40 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
                     <MapPin className="h-2.5 w-2.5 text-accent" />
-                    {defaultCity} · {defaultCountry}
+                    {displayCity ? `${displayCity} · ${defaultCountry}` : defaultCountry}
                   </span>
                   <span className="inline-flex items-center gap-1 rounded border border-border/60 bg-card px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-foreground">
                     <Clock className="h-2.5 w-2.5 text-accent" />
@@ -807,49 +1006,12 @@ export default async function SellerProfilePage({
                 </select>
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  País *
-                </label>
-                <select
-                  name="country"
-                  required
-                  defaultValue={defaultCountry}
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  <option value="CO">Colombia</option>
-                  <option value="MX">México</option>
-                  <option value="PE">Perú</option>
-                </select>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Ciudad / Municipio *
-                </label>
-                <select
-                  name="city"
-                  required
-                  defaultValue={defaultCity}
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  {!isPresetCity && (
-                    <option value={defaultCity}>{defaultCity}</option>
-                  )}
-                  {MAIN_CITIES.map((item) => (
-                    <option key={`${item.country}-${item.city}`} value={item.city}>
-                      {item.city} ({item.country})
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  name="custom_city"
-                  defaultValue={!isPresetCity ? defaultCity : ""}
-                  placeholder="¿Otra ciudad o municipio? Escríbela aquí (opcional)"
-                  className="mt-1 rounded-lg border border-border/60 bg-background/70 px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
+              <StoreLocationFields
+                defaultCountry={defaultCountry}
+                defaultMunicipality={defaultMunicipality}
+                defaultCity={defaultCity}
+                staticCities={MAIN_CITIES}
+              />
 
               <div className="flex flex-col gap-1.5">
                 <label className="font-mono text-xs text-foreground">
@@ -883,15 +1045,33 @@ export default async function SellerProfilePage({
                 </select>
               </div>
 
+              <StoreLogoField
+                kind="logo"
+                fieldName="logo_url"
+                storeName={store.name}
+                initialValue={store.logo_url}
+                label="Logo real del comercio (sube PNG/JPG/WebP o pega URL https://)"
+              />
+
+              <StoreLogoField
+                kind="banner"
+                fieldName="banner_url"
+                storeName={store.name}
+                initialValue={store.banner_url ?? ""}
+                label="Portada de tienda (opcional, PNG/JPG/WebP)"
+                placeholder="https://tu-cdn.com/portada.jpg o sube una imagen"
+              />
+
               <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <label className="font-mono text-xs text-foreground">
-                  Foto/Logo del comercio (URL opcional)
+                  Descripción breve del comercio (opcional)
                 </label>
-                <input
-                  type="url"
-                  name="logo_url"
-                  defaultValue={store.logo_url ?? ""}
-                  placeholder="https://..."
+                <textarea
+                  name="description"
+                  rows={2}
+                  maxLength={400}
+                  defaultValue={store.description ?? ""}
+                  placeholder="Cuéntale a tus clientes qué vendes, horarios de despacho o cobertura."
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 />
               </div>
@@ -983,8 +1163,7 @@ export default async function SellerProfilePage({
     )
   }
 
-  const defaultPayout =
-    profile.primary_address ?? "0x5973Da83627908d42114D5876F4ad8Bc3D4D8D45"
+  const defaultPayout = profile.primary_address ?? ""
 
   // 3-Step Merchant Onboarding Form
   return (
@@ -1074,49 +1253,12 @@ export default async function SellerProfilePage({
                 </select>
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  País *
-                </label>
-                <select
-                  name="country"
-                  required
-                  defaultValue={defaultCountry}
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  <option value="CO">Colombia</option>
-                  <option value="MX">México</option>
-                  <option value="PE">Perú</option>
-                </select>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Ciudad / Municipio *
-                </label>
-                <select
-                  name="city"
-                  required
-                  defaultValue={defaultCity}
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  {!isPresetCity && (
-                    <option value={defaultCity}>{defaultCity}</option>
-                  )}
-                  {MAIN_CITIES.map((item) => (
-                    <option key={`${item.country}-${item.city}`} value={item.city}>
-                      {item.city} ({item.country})
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  name="custom_city"
-                  defaultValue={!isPresetCity ? defaultCity : ""}
-                  placeholder="¿Otra ciudad o municipio? Escríbela aquí (opcional)"
-                  className="mt-1 rounded-lg border border-border/60 bg-background/70 px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
+              <StoreLocationFields
+                defaultCountry={defaultCountry}
+                defaultMunicipality={defaultMunicipality}
+                defaultCity={defaultCity}
+                staticCities={MAIN_CITIES}
+              />
 
               <div className="flex flex-col gap-1.5">
                 <label className="font-mono text-xs text-foreground">
@@ -1126,7 +1268,7 @@ export default async function SellerProfilePage({
                   type="text"
                   name="neighborhood"
                   maxLength={80}
-                  defaultValue={defaultNeighborhood || "Chapinero"}
+                  defaultValue={defaultNeighborhood}
                   placeholder="Ej: Chapinero, El Poblado, Usaquén"
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -1150,15 +1292,33 @@ export default async function SellerProfilePage({
                 </select>
               </div>
 
-              <div className="flex flex-col gap-1.5">
+              <StoreLogoField
+                kind="logo"
+                fieldName="logo_url"
+                storeName={store?.name ?? "Tu Comercio"}
+                initialValue={store?.logo_url ?? ""}
+                label="Logo real del comercio (opcional, PNG/JPG/WebP)"
+              />
+
+              <StoreLogoField
+                kind="banner"
+                fieldName="banner_url"
+                storeName={store?.name ?? "Tu Comercio"}
+                initialValue={store?.banner_url ?? ""}
+                label="Portada de tienda (opcional, PNG/JPG/WebP)"
+                placeholder="https://tu-cdn.com/portada.jpg o sube una imagen"
+              />
+
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <label className="font-mono text-xs text-foreground">
-                  Foto/Logo del comercio (URL opcional)
+                  Descripción breve del comercio (opcional)
                 </label>
-                <input
-                  type="url"
-                  name="logo_url"
-                  defaultValue={store?.logo_url ?? ""}
-                  placeholder="https://..."
+                <textarea
+                  name="description"
+                  rows={2}
+                  maxLength={400}
+                  defaultValue={store?.description ?? ""}
+                  placeholder="Ej: Hardware, accesorios y soporte técnico con despacho el mismo día."
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 />
               </div>
@@ -1173,7 +1333,6 @@ export default async function SellerProfilePage({
                   required
                   minLength={5}
                   maxLength={150}
-                  defaultValue="Carrera 13 # 58-42, Local 102, Bogotá"
                   placeholder="Dirección para mensajería y entrega local"
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -1187,7 +1346,6 @@ export default async function SellerProfilePage({
                   type="tel"
                   name="phone"
                   required
-                  defaultValue="+573108889900"
                   placeholder="+573108889900 o 3108889900"
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 />
@@ -1195,7 +1353,7 @@ export default async function SellerProfilePage({
             </div>
           </section>
 
-          {/* STEP 2: Store Catalog & Dual COPm / USDm Pricing */}
+          {/* STEP 2: Store Catalog & Dual COP / USDm Pricing */}
           <section className="rounded-2xl border border-border/80 bg-card/60 p-6 backdrop-blur-md">
             <div className="flex items-center gap-3 border-b border-border/60 pb-4">
               <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/10 font-mono text-xs font-bold text-accent">
@@ -1203,10 +1361,10 @@ export default async function SellerProfilePage({
               </div>
               <div>
                 <h2 className="text-base font-semibold text-foreground">
-                  Catálogo Inicial & Precios Duales (COPm / USDm)
+                  Catálogo Inicial & Precios en COP y USDm
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  Precios con piso de negociación protegido del 82% (anti-dumping)
+                  Tú defines el precio publicado de cada producto.
                 </p>
               </div>
             </div>
@@ -1256,8 +1414,6 @@ export default async function SellerProfilePage({
                 <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                   <span>Stock inicial: 25 unidades</span>
                   <input type="hidden" name="item_1_stock" value="25" />
-                  <input type="hidden" name="item_1_min_pct" value="82" />
-                  <span className="text-emerald-400">Piso de negociación: 82% (3.69 USDm)</span>
                 </div>
               </div>
 
@@ -1305,8 +1461,6 @@ export default async function SellerProfilePage({
                 <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                   <span>Stock inicial: 40 unidades</span>
                   <input type="hidden" name="item_2_stock" value="40" />
-                  <input type="hidden" name="item_2_min_pct" value="82" />
-                  <span className="text-emerald-400">Piso de negociación: 82% (2.46 USDm)</span>
                 </div>
               </div>
 
@@ -1354,8 +1508,6 @@ export default async function SellerProfilePage({
                 <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                   <span>Stock inicial: 30 unidades</span>
                   <input type="hidden" name="item_3_stock" value="30" />
-                  <input type="hidden" name="item_3_min_pct" value="82" />
-                  <span className="text-emerald-400">Piso de negociación: 82% (1.64 USDm)</span>
                 </div>
               </div>
             </div>

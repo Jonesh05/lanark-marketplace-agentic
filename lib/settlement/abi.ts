@@ -87,3 +87,11 @@ export function publicSettlementToken(): `0x${string}` | null {
   const raw = process.env.NEXT_PUBLIC_LANARK_SETTLEMENT_TOKEN
   return raw ? (raw as `0x${string}`) : null
 }
+
+export const CANONICAL_CELO_USDM: `0x${string}` =
+  "0x765DE816845861e75A25fCA122bb6898B8B1282a"
+
+export const MINIPAY_ADD_CASH_URL =
+  "https://link.minipay.xyz/add_cash?tokens=USDM,USDT,USDC"
+
+export const MINIPAY_MIN_CELO_WEI = BigInt("5000000000000000")

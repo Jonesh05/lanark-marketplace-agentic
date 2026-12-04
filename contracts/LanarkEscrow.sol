@@ -136,11 +136,12 @@ contract LanarkEscrow is Initializable, ReentrancyGuard {
         ILanarkEscrowFactorySink(factory).emitDeposited(orderRef, buyer, amount);
     }
 
-    /// @notice Release funds to the seller (net of protocol fee). Buyer or
-    /// arbiter confirm fulfillment; seller is also allowed for flows where
-    /// off-chain business logic already gates release.
+    /// @notice Trustless release of escrowed funds to the seller (net of protocol fee).
+    /// Only the buyer confirming receipt of value/delivery or the arbiter after
+    /// verifying mutual delivery proof (4-digit buyer PIN) may release funds.
+    /// Sellers cannot unilaterally withdraw escrow.
     function release() external nonReentrant {
-        if (msg.sender != seller && msg.sender != buyer && msg.sender != arbiter) revert Unauthorized();
+        if (msg.sender != buyer && msg.sender != arbiter) revert Unauthorized();
         if (state != State.Funded) revert InvalidState(State.Funded, state);
 
         state = State.Released;

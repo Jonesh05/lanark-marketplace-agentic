@@ -4,19 +4,14 @@ import React, { useEffect, useState, useTransition } from "react"
 import { toast } from "sonner"
 import {
   MapPin,
-  ShieldCheck,
   ChevronDown,
   ChevronUp,
-  Phone,
   Loader2,
   CheckCircle2,
   KeyRound,
   ExternalLink,
   Copy,
   Check,
-  Clock,
-  BellRing,
-  Receipt,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -26,8 +21,8 @@ import {
   saveDeliveryVaultProfile,
   getClientReceptionCode,
   type ClientReceptionReceipt,
-  type DeliverySlotKind,
 } from "@/app/actions/vault"
+import type { DeliverySlotKind } from "@/lib/vault/funded-pin"
 import type { Profile } from "@/lib/types"
 
 export type ClientProfileWithDelivery = Profile & {
@@ -47,16 +42,32 @@ export interface ClientDeliveryOrderSummary {
   escrow_address?: string | null
 }
 
-const DELIVERY_SLOTS: DeliverySlotKind[] = [
-  "EXPRESS 30-45 MIN",
-  "FRANJA AM 8-12",
-  "FRANJA PM 2-6",
+export interface ClientDeliveryCardProps {
+  profile: ClientProfileWithDelivery | null
+  orderId?: string
+  orders?: ClientDeliveryOrderSummary[]
+}
+
+const DELIVERY_SLOT_OPTIONS: ReadonlyArray<{
+  value: DeliverySlotKind
+  label: string
+}> = [
+  { value: "EXPRESS 30-45 MIN", label: "Express 30–45 min" },
+  { value: "FRANJA AM 8-12", label: "Mañana 8–12" },
+  { value: "FRANJA PM 2-6", label: "Tarde 2–6" },
 ]
 
 function formatDeliverySlot(slot?: string | null): DeliverySlotKind {
   if (slot === "FRANJA AM" || slot === "FRANJA AM 8-12") return "FRANJA AM 8-12"
   if (slot === "FRANJA PM" || slot === "FRANJA PM 2-6") return "FRANJA PM 2-6"
   return "EXPRESS 30-45 MIN"
+}
+
+function formatSlotLabel(slot?: string | null): string {
+  const normalized = formatDeliverySlot(slot)
+  if (normalized === "FRANJA AM 8-12") return "Mañana 8–12"
+  if (normalized === "FRANJA PM 2-6") return "Tarde 2–6"
+  return "Express 30–45 min"
 }
 
 function formatMaskedPhone(rawPhone: string | null | undefined): string | null {
@@ -78,11 +89,7 @@ export function ClientDeliveryCard({
   profile,
   orderId,
   orders,
-}: {
-  profile: ClientProfileWithDelivery | null
-  orderId?: string
-  orders?: ClientDeliveryOrderSummary[]
-}) {
+}: ClientDeliveryCardProps) {
   const [expanded, setExpanded] = useState(false)
   const [pending, startTransition] = useTransition()
   const [loadingReceipt, setLoadingReceipt] = useState(true)
@@ -111,10 +118,16 @@ export function ClientDeliveryCard({
 
   const hasAddress = Boolean(savedAddressLabel || profile?.delivery_address_hash)
   const addressSummary = savedAddressLabel
-    ? `Dirección protegida · ${savedAddressLabel}`
+    ? savedAddressLabel
     : hasAddress
-      ? "Dirección protegida · Dirección guardada ✓"
+      ? "Dirección guardada"
       : "Sin dirección registrada"
+
+  useEffect(() => {
+    if (orderId) {
+      setSelectedOrderId(orderId)
+    }
+  }, [orderId])
 
   useEffect(() => {
     let cancelled = false
@@ -171,7 +184,7 @@ export function ClientDeliveryCard({
       .writeText(pinValue)
       .then(() => {
         setCopiedPin(true)
-        toast.success("Código PIN de 4 dígitos copiado")
+        toast.success("PIN copiado")
         setTimeout(() => setCopiedPin(false), 2500)
       })
       .catch(() => {
@@ -210,283 +223,258 @@ export function ClientDeliveryCard({
         })),
       )
       setExpanded(false)
-      toast.success("Datos de entrega guardados de forma segura")
+      toast.success("Datos de entrega guardados")
     })
   }
 
-  const effectiveMaskedPhone =
-    activeReceipt?.maskedPhone ?? savedPhoneLabel ?? "+57 *** ** 40"
-  const effectiveSlot = formatDeliverySlot(activeReceipt?.deliverySlot ?? savedSlot)
+  const effectiveMaskedPhone = activeReceipt?.maskedPhone ?? savedPhoneLabel ?? null
+  const effectiveSlotLabel = formatSlotLabel(activeReceipt?.deliverySlot ?? savedSlot)
+  const receiptContact = activeReceipt?.maskedPhone ?? activeReceipt?.maskedEmail ?? null
+  const isDelivered = Boolean(
+    activeReceipt &&
+      (activeReceipt.verified || activeReceipt.fulfillmentStatus === "delivered"),
+  )
 
   return (
-    <section className="overflow-hidden rounded-xl border border-border/60 bg-card/40">
-      <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <div className="flex items-start gap-3.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/40 bg-accent/10 text-accent">
-            <MapPin className="h-5 w-5" />
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-serif text-base font-medium text-foreground">
-                Domicilio, Recibo Confirmado & PIN de Recepción
+    <section className="overflow-hidden rounded-xl border border-border/70 bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="inline-flex items-center gap-2 font-medium text-foreground">
+            <MapPin className="h-4 w-4 shrink-0 text-muted-foreground" />
+            Entrega
+          </span>
+          <span aria-hidden="true" className="text-muted-foreground/50">
+            ·
+          </span>
+          <span className={hasAddress ? "text-foreground/90" : "text-muted-foreground"}>
+            {addressSummary}
+          </span>
+          {effectiveMaskedPhone && (
+            <>
+              <span aria-hidden="true" className="text-muted-foreground/50">
+                ·
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-widest text-emerald-400">
-                <ShieldCheck className="h-2.5 w-2.5" /> Bóveda Privada AES-256
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-widest text-accent">
-                <Clock className="h-2.5 w-2.5" /> {effectiveSlot}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-muted-foreground">
-              <span className={hasAddress ? "text-foreground" : "text-muted-foreground"}>
-                {addressSummary}
-              </span>
-              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                <Phone className="h-3 w-3 text-accent" />
+              <span className="tabular-nums text-muted-foreground">
                 {effectiveMaskedPhone}
               </span>
-              <span className="inline-flex items-center gap-1 text-emerald-400">
-                <BellRing className="h-3 w-3" />
-                {activeReceipt?.notificationStatus ?? "Notificaciones activas a tu número +57"}
-              </span>
-            </div>
-            <span className="text-[11px] text-muted-foreground/80">
-              Tu dirección se guarda cifrada y solo se comparte con el comercio cuando tu pedido tiene pago asegurado en Celo.
-            </span>
-          </div>
+            </>
+          )}
+          <span aria-hidden="true" className="text-muted-foreground/50">
+            ·
+          </span>
+          <span className="text-muted-foreground">{effectiveSlotLabel}</span>
         </div>
 
         <Button
           type="button"
-          variant={hasAddress ? "outline" : "default"}
+          variant="outline"
           size="sm"
           onClick={() => setExpanded((prev) => !prev)}
-          className="gap-1.5 font-mono text-xs"
+          className="shrink-0 gap-1.5 text-xs"
         >
-          <span>{expanded ? "Cerrar" : hasAddress ? "Actualizar domicilio" : "Registrar domicilio"}</span>
-          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          <span>{expanded ? "Cerrar" : hasAddress ? "Editar" : "Agregar dirección"}</span>
+          {expanded ? (
+            <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+          )}
         </Button>
       </div>
 
-      {/* Confirmed Order Receipt + 4-Digit Reception PIN Handshake */}
-      <div className="border-t border-border/60 bg-muted/5 px-5 py-4">
-        {loadingReceipt ? (
-          <div className="flex items-center gap-2 py-2 font-mono text-xs text-muted-foreground">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-            <span>Sincronizando recibo confirmado y código PIN de recepción…</span>
-          </div>
-        ) : activeReceipt ? (
-          <div className="flex flex-col gap-3.5">
-            {receipts.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                  Pedidos activos:
-                </span>
-                {receipts.map((r) => (
-                  <button
-                    key={r.orderId}
-                    type="button"
-                    onClick={() => setSelectedOrderId(r.orderId)}
-                    className={
-                      "rounded-md border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider transition " +
-                      (r.orderId === activeReceipt.orderId
-                        ? "border-accent bg-accent/15 text-accent"
-                        : "border-border/60 bg-card/50 text-muted-foreground hover:text-foreground")
-                    }
-                  >
-                    {r.purchaseRef ?? r.orderId.slice(0, 8)}
-                  </button>
-                ))}
-              </div>
-            )}
+      {(loadingReceipt || activeReceipt) && (
+        <div className="border-t border-border/70 px-4 py-4 sm:px-5">
+          {loadingReceipt ? (
+            <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+              <span>Cargando recibo…</span>
+            </div>
+          ) : activeReceipt ? (
+            <div className="flex flex-col gap-3.5">
+              {receipts.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Pedidos:
+                  </span>
+                  {receipts.map((r) => (
+                    <button
+                      key={r.orderId}
+                      type="button"
+                      onClick={() => setSelectedOrderId(r.orderId)}
+                      className={
+                        "rounded-md border px-2 py-0.5 font-mono text-xs tabular-nums transition-colors " +
+                        (r.orderId === activeReceipt.orderId
+                          ? "border-foreground/30 bg-muted/60 text-foreground"
+                          : "border-border/70 bg-transparent text-muted-foreground hover:text-foreground")
+                      }
+                    >
+                      {r.purchaseRef ?? r.orderId.slice(0, 8)}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-            <div className="grid gap-4 lg:grid-cols-12">
-              {/* Left: Confirmed Order Receipt & Dynamic Celoscan Links */}
-              <div className="flex flex-col justify-between gap-3 rounded-xl border border-border/60 bg-card/50 p-4 lg:col-span-7">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex flex-col gap-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Receipt className="h-3.5 w-3.5 text-accent" />
-                      <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                        Recibo de Pedido Confirmado
+              <div className="grid gap-4 lg:grid-cols-12">
+                <div className="flex flex-col justify-between gap-3 rounded-lg border border-border/70 bg-muted/15 p-4 lg:col-span-7">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-sm font-medium text-foreground">
+                        {activeReceipt.productTitle ?? "Pedido confirmado"}
                       </span>
-                      <span className="rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
                         {activeOrderRef ?? `#${activeReceipt.orderId.slice(0, 8)}`}
                       </span>
                     </div>
-                    <span className="font-serif text-base font-medium text-foreground">
-                      {activeReceipt.productTitle ?? "Pedido con Garantía On-Chain"}
+
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground">
+                      {isDelivered ? (
+                        <>
+                          <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                          Entregado
+                        </>
+                      ) : activeReceipt.fulfillmentStatus === "dispatched" ? (
+                        "En camino"
+                      ) : (
+                        "Pago asegurado"
+                      )}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest text-accent">
-                      {formatDeliverySlot(activeReceipt.deliverySlot)}
-                    </span>
-                    <span
-                      className={
-                        "rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest " +
-                        (activeReceipt.verified || activeReceipt.fulfillmentStatus === "delivered"
-                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
-                          : "border-amber-500/40 bg-amber-500/10 text-amber-400")
-                      }
-                    >
-                      {activeReceipt.verified || activeReceipt.fulfillmentStatus === "delivered"
-                        ? "Entregado ✓"
-                        : activeReceipt.fulfillmentStatus === "dispatched"
-                          ? "En camino"
-                          : "Pago asegurado"}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 font-mono text-xs">
-                  <div>
-                    <span className="text-muted-foreground">Total garantizado: </span>
-                    <strong className="text-foreground">{activeReceipt.amountUsdm} USDm</strong>
-                    <span className="ml-1 text-muted-foreground">({activeReceipt.amountCopm})</span>
-                  </div>
-                  <span className="text-[11px] text-muted-foreground">
-                    Aviso SMS/WA: <strong className="text-foreground">{activeReceipt.maskedPhone}</strong>
-                  </span>
-                </div>
-
-                {/* Dynamic Celoscan TX / Contract links */}
-                <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2.5 font-mono text-[11px]">
-                  <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                    Verificación Celoscan:
-                  </span>
-                  {activeEscrowAddress ? (
-                    <a
-                      href={`https://celoscan.io/address/${activeEscrowAddress}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-border/60 bg-muted/20 px-2 py-0.5 text-accent hover:border-accent/50 hover:underline"
-                    >
-                      <span>Contrato {shortHex(activeEscrowAddress)}</span>
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </a>
-                  ) : null}
-
-                  {activeDepositTxHash ? (
-                    <a
-                      href={`https://celoscan.io/tx/${activeDepositTxHash}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-border/60 bg-muted/20 px-2 py-0.5 text-accent hover:border-accent/50 hover:underline"
-                    >
-                      <span>TX Depósito {shortHex(activeDepositTxHash)}</span>
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </a>
-                  ) : null}
-
-                  {activeReleaseTxHash && activeReleaseTxHash !== activeDepositTxHash ? (
-                    <a
-                      href={`https://celoscan.io/tx/${activeReleaseTxHash}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-400 hover:underline"
-                    >
-                      <span>TX Liberación {shortHex(activeReleaseTxHash)}</span>
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </a>
-                  ) : null}
-
-                  {!activeEscrowAddress &&
-                    !activeDepositTxHash &&
-                    !activeReleaseTxHash && (
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/60 pt-3 text-xs">
+                    <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
+                      <span className="text-muted-foreground">Total</span>
+                      <span className="font-medium text-foreground">
+                        {activeReceipt.amountUsdm} USDm
+                      </span>
                       <span className="text-muted-foreground">
-                        Hash de transacción en proceso de indexación
+                        ({activeReceipt.amountCopm})
+                      </span>
+                    </div>
+                    {receiptContact && (
+                      <span className="tabular-nums text-muted-foreground">
+                        Avisos: <span className="text-foreground">{receiptContact}</span>
                       </span>
                     )}
-                </div>
-              </div>
-
-              {/* Right: 4-Digit Reception PIN Card */}
-              <div className="flex flex-col justify-between gap-3 rounded-xl border border-accent/40 bg-accent/5 p-4 lg:col-span-5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-accent">
-                    <KeyRound className="h-3.5 w-3.5" />
-                    Código de Recepción (PIN)
-                  </span>
-                  {activeReceipt.verified ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-400">
-                      <CheckCircle2 className="h-3 w-3" /> Verificado
-                    </span>
-                  ) : (
-                    <span className="rounded bg-card/80 px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-                      4 dígitos
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div
-                    className="flex items-center gap-2"
-                    aria-label="Código PIN de recepción de 4 dígitos"
-                  >
-                    {activeReceipt.pin.split("").map((digit, idx) => (
-                      <span
-                        key={idx}
-                        className="flex h-11 w-10 items-center justify-center rounded-lg border border-accent/50 bg-card font-mono text-xl font-semibold text-foreground shadow-sm"
-                      >
-                        {digit}
-                      </span>
-                    ))}
                   </div>
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCopyPin(activeReceipt.pin)}
-                    className="h-9 gap-1.5 font-mono text-xs"
-                  >
-                    {copiedPin ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>Copiado</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5 text-accent" />
-                        <span>Copiar PIN</span>
-                      </>
-                    )}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
+                    <span className="text-muted-foreground">Celoscan</span>
+                    {activeEscrowAddress ? (
+                      <a
+                        href={`https://celoscan.io/address/${activeEscrowAddress}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/50 px-2 py-0.5 font-mono text-[11px] text-foreground/90 transition-colors hover:border-foreground/30 hover:text-foreground"
+                      >
+                        <span>Contrato {shortHex(activeEscrowAddress)}</span>
+                        <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                      </a>
+                    ) : null}
+
+                    {activeDepositTxHash ? (
+                      <a
+                        href={`https://celoscan.io/tx/${activeDepositTxHash}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/50 px-2 py-0.5 font-mono text-[11px] text-foreground/90 transition-colors hover:border-foreground/30 hover:text-foreground"
+                      >
+                        <span>TX Depósito {shortHex(activeDepositTxHash)}</span>
+                        <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                      </a>
+                    ) : null}
+
+                    {activeReleaseTxHash && activeReleaseTxHash !== activeDepositTxHash ? (
+                      <a
+                        href={`https://celoscan.io/tx/${activeReleaseTxHash}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/50 px-2 py-0.5 font-mono text-[11px] text-foreground/90 transition-colors hover:border-foreground/30 hover:text-foreground"
+                      >
+                        <span>TX Liberación {shortHex(activeReleaseTxHash)}</span>
+                        <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                      </a>
+                    ) : null}
+
+                    {!activeEscrowAddress &&
+                      !activeDepositTxHash &&
+                      !activeReleaseTxHash && (
+                        <span className="text-muted-foreground">Confirmando en red…</span>
+                      )}
+                  </div>
                 </div>
 
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {activeReceipt.verified
-                    ? "Tu entrega fue validada con este PIN y el pago en garantía quedó habilitado para liberación al comercio."
-                    : "Entrega este código de 4 dígitos únicamente al domiciliario cuando recibas tu pedido en mano."}
-                </p>
+                <div className="flex flex-col justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 lg:col-span-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                      <KeyRound className="h-3.5 w-3.5" />
+                      PIN de recepción
+                    </span>
+                    {activeReceipt.verified && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Verificado
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div
+                      className="flex items-center gap-1.5"
+                      aria-label="PIN de recepción de 4 dígitos"
+                    >
+                      {activeReceipt.pin.split("").map((digit, idx) => (
+                        <span
+                          key={idx}
+                          className="flex h-10 w-9 items-center justify-center rounded-md border border-border bg-background font-mono text-lg font-semibold tabular-nums text-foreground"
+                        >
+                          {digit}
+                        </span>
+                      ))}
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleCopyPin(activeReceipt.pin)}
+                      className="gap-1.5 text-xs"
+                    >
+                      {copiedPin ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>Copiar PIN</span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    {activeReceipt.verified
+                      ? "Entrega confirmada con este PIN."
+                      : "Entrega este PIN al recibir tu pedido."}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
-            <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-accent" />
-              <span>
-                Cuando confirmes y asegures el pago de un pedido en Celo, aquí aparecerá tu recibo con enlaces a Celoscan y tu <strong>Código de Recepción (PIN de 4 dígitos)</strong>.
-              </span>
-            </div>
-            <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-              Franja preferida: {effectiveSlot}
-            </span>
-          </div>
-        )}
-      </div>
+          ) : null}
+        </div>
+      )}
 
       {expanded && (
         <form
           onSubmit={handleSubmit}
-          className="border-t border-border/60 bg-muted/10 px-5 py-4"
+          className="border-t border-border/70 bg-muted/10 px-4 py-4 sm:px-5"
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="vault-recipient" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+              <Label
+                htmlFor="vault-recipient"
+                className="text-xs font-medium text-muted-foreground"
+              >
                 Nombre de quien recibe
               </Label>
               <Input
@@ -500,8 +488,11 @@ export function ClientDeliveryCard({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="vault-phone" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Teléfono celular (WhatsApp / Llamadas)
+              <Label
+                htmlFor="vault-phone"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Celular
               </Label>
               <Input
                 id="vault-phone"
@@ -510,36 +501,43 @@ export function ClientDeliveryCard({
                 placeholder="+57 300 123 4567"
                 required
                 maxLength={30}
-                className="font-mono"
+                className="tabular-nums"
               />
             </div>
 
             <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Franja de entrega preferida
+              <Label className="text-xs font-medium text-muted-foreground">
+                Franja de entrega
               </Label>
-              <div className="grid grid-cols-3 gap-2">
-                {DELIVERY_SLOTS.map((slot) => (
-                  <button
-                    key={slot}
-                    type="button"
-                    onClick={() => setDeliverySlot(slot)}
-                    className={
-                      "rounded-lg border px-3 py-2 font-mono text-[11px] uppercase tracking-wider transition " +
-                      (deliverySlot === slot
-                        ? "border-accent bg-accent/15 text-accent font-medium"
-                        : "border-border/60 bg-card/50 text-muted-foreground hover:text-foreground")
-                    }
-                  >
-                    {slot}
-                  </button>
-                ))}
+              <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-border/70 bg-background/60 p-1 sm:grid-cols-3">
+                {DELIVERY_SLOT_OPTIONS.map((option) => {
+                  const active = deliverySlot === option.value
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setDeliverySlot(option.value)}
+                      className={
+                        "rounded-md px-3 py-1.5 text-xs transition-colors " +
+                        (active
+                          ? "bg-foreground font-medium text-background shadow-xs"
+                          : "text-muted-foreground hover:bg-muted/40 hover:text-foreground")
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
             <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="vault-street" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Dirección principal
+              <Label
+                htmlFor="vault-street"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Dirección
               </Label>
               <Input
                 id="vault-street"
@@ -552,8 +550,11 @@ export function ClientDeliveryCard({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="vault-complement" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Apartamento / Interior / Barrio (Opcional)
+              <Label
+                htmlFor="vault-complement"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Apto / Barrio (opcional)
               </Label>
               <Input
                 id="vault-complement"
@@ -566,7 +567,10 @@ export function ClientDeliveryCard({
 
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="vault-city" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+                <Label
+                  htmlFor="vault-city"
+                  className="text-xs font-medium text-muted-foreground"
+                >
                   Ciudad
                 </Label>
                 <Input
@@ -579,7 +583,10 @@ export function ClientDeliveryCard({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="vault-dept" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+                <Label
+                  htmlFor="vault-dept"
+                  className="text-xs font-medium text-muted-foreground"
+                >
                   Departamento
                 </Label>
                 <Input
@@ -594,8 +601,11 @@ export function ClientDeliveryCard({
             </div>
 
             <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="vault-notes" className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Indicaciones para el domiciliario (Opcional)
+              <Label
+                htmlFor="vault-notes"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Indicaciones (opcional)
               </Label>
               <Textarea
                 id="vault-notes"
@@ -609,9 +619,8 @@ export function ClientDeliveryCard({
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-              Cifrado AES-256-GCM · Cero exposición pública
+            <span className="text-xs text-muted-foreground">
+              Tus datos solo se comparten al confirmar el pago.
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -625,7 +634,7 @@ export function ClientDeliveryCard({
               </Button>
               <Button type="submit" size="sm" disabled={pending} className="gap-1.5">
                 {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                <span>{pending ? "Guardando…" : "Guardar dirección segura"}</span>
+                <span>{pending ? "Guardando…" : "Guardar"}</span>
               </Button>
             </div>
           </div>
@@ -634,4 +643,3 @@ export function ClientDeliveryCard({
     </section>
   )
 }
-

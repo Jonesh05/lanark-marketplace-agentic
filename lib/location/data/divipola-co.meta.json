@@ -1,0 +1,277 @@
+{
+  "schema": 1,
+  "generator": "scripts/build-divipola.mjs",
+  "retrievedAt": "2026-11-14T01:36:27.701Z",
+  "country": "CO",
+  "divipola": {
+    "publisher": "DANE (Departamento Administrativo Nacional de Estadística), DIVIPOLA, via datos.gov.co dataset gdxc-w37w",
+    "url": "https://www.datos.gov.co/api/views/gdxc-w37w/rows.csv?accessType=DOWNLOAD",
+    "origin": "download",
+    "lastModifiedHeader": "Fri, 24 Jan 2025 20:44:32 GMT",
+    "csvBytes": 70850,
+    "csvSha256": "159b4b84595a11be5bf623fdf25c6fd5c9ac8c3ed898cf7928b2b3f321b9b492",
+    "rowCount": 1122,
+    "departmentCount": 33,
+    "kinds": {
+      "municipio": 1103,
+      "isla": 1,
+      "area-no-municipalizada": 18
+    },
+    "centroidBounds": {
+      "south": -4.19895,
+      "north": 13.373185,
+      "west": -81.707181,
+      "east": -66.963692
+    }
+  },
+  "validationBoundingBox": {
+    "south": -4.23,
+    "north": 16.05,
+    "west": -82.13,
+    "east": -66.85,
+    "source": "lib/location/geo-math.ts (OpenStreetMap Nominatim, relation 120027, rounded outward)"
+  },
+  "iso3166_2": {
+    "publisher": "Debian iso-codes project (iso_3166-2.json)",
+    "url": "https://salsa.debian.org/iso-codes-team/iso-codes/-/raw/main/data/iso_3166-2.json",
+    "origin": "download",
+    "sha256": "78c90ef7fc25b5c2631aac5f089bc9ff6ec22c025c05b6ddbc087a1f1be2e46a",
+    "rowCount": 33,
+    "matched": 33,
+    "unmatchedIso": [],
+    "departmentsWithoutIso": [],
+    "pairs": [
+      {
+        "iso": "CO-AMA",
+        "isoName": "Amazonas",
+        "daneCode": "91",
+        "daneName": "AMAZONAS",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-ANT",
+        "isoName": "Antioquia",
+        "daneCode": "05",
+        "daneName": "ANTIOQUIA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-ARA",
+        "isoName": "Arauca",
+        "daneCode": "81",
+        "daneName": "ARAUCA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-ATL",
+        "isoName": "Atlántico",
+        "daneCode": "08",
+        "daneName": "ATLÁNTICO",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-BOL",
+        "isoName": "Bolívar",
+        "daneCode": "13",
+        "daneName": "BOLÍVAR",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-BOY",
+        "isoName": "Boyacá",
+        "daneCode": "15",
+        "daneName": "BOYACÁ",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CAL",
+        "isoName": "Caldas",
+        "daneCode": "17",
+        "daneName": "CALDAS",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CAQ",
+        "isoName": "Caquetá",
+        "daneCode": "18",
+        "daneName": "CAQUETÁ",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CAS",
+        "isoName": "Casanare",
+        "daneCode": "85",
+        "daneName": "CASANARE",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CAU",
+        "isoName": "Cauca",
+        "daneCode": "19",
+        "daneName": "CAUCA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CES",
+        "isoName": "Cesar",
+        "daneCode": "20",
+        "daneName": "CESAR",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CHO",
+        "isoName": "Chocó",
+        "daneCode": "27",
+        "daneName": "CHOCÓ",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-COR",
+        "isoName": "Córdoba",
+        "daneCode": "23",
+        "daneName": "CÓRDOBA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-CUN",
+        "isoName": "Cundinamarca",
+        "daneCode": "25",
+        "daneName": "CUNDINAMARCA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-DC",
+        "isoName": "Distrito Capital de Bogotá",
+        "daneCode": "11",
+        "daneName": "BOGOTÁ, D.C.",
+        "rule": "normalized-name"
+      },
+      {
+        "iso": "CO-GUA",
+        "isoName": "Guainía",
+        "daneCode": "94",
+        "daneName": "GUAINÍA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-GUV",
+        "isoName": "Guaviare",
+        "daneCode": "95",
+        "daneName": "GUAVIARE",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-HUI",
+        "isoName": "Huila",
+        "daneCode": "41",
+        "daneName": "HUILA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-LAG",
+        "isoName": "La Guajira",
+        "daneCode": "44",
+        "daneName": "LA GUAJIRA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-MAG",
+        "isoName": "Magdalena",
+        "daneCode": "47",
+        "daneName": "MAGDALENA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-MET",
+        "isoName": "Meta",
+        "daneCode": "50",
+        "daneName": "META",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-NAR",
+        "isoName": "Nariño",
+        "daneCode": "52",
+        "daneName": "NARIÑO",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-NSA",
+        "isoName": "Norte de Santander",
+        "daneCode": "54",
+        "daneName": "NORTE DE SANTANDER",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-PUT",
+        "isoName": "Putumayo",
+        "daneCode": "86",
+        "daneName": "PUTUMAYO",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-QUI",
+        "isoName": "Quindío",
+        "daneCode": "63",
+        "daneName": "QUINDÍO",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-RIS",
+        "isoName": "Risaralda",
+        "daneCode": "66",
+        "daneName": "RISARALDA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-SAN",
+        "isoName": "Santander",
+        "daneCode": "68",
+        "daneName": "SANTANDER",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-SAP",
+        "isoName": "San Andrés, Providencia y Santa Catalina",
+        "daneCode": "88",
+        "daneName": "ARCHIPIÉLAGO DE SAN ANDRÉS, PROVIDENCIA Y SANTA CATALINA",
+        "rule": "normalized-name"
+      },
+      {
+        "iso": "CO-SUC",
+        "isoName": "Sucre",
+        "daneCode": "70",
+        "daneName": "SUCRE",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-TOL",
+        "isoName": "Tolima",
+        "daneCode": "73",
+        "daneName": "TOLIMA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-VAC",
+        "isoName": "Valle del Cauca",
+        "daneCode": "76",
+        "daneName": "VALLE DEL CAUCA",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-VAU",
+        "isoName": "Vaupés",
+        "daneCode": "97",
+        "daneName": "VAUPÉS",
+        "rule": "same-name"
+      },
+      {
+        "iso": "CO-VID",
+        "isoName": "Vichada",
+        "daneCode": "99",
+        "daneName": "VICHADA",
+        "rule": "same-name"
+      }
+    ]
+  }
+}

@@ -3,13 +3,17 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Sablon — dark editorial / cypherpunk
+/* LANARK — dark marketplace
    Palette: near-black ground, off-white text, two muted tiers, sharp Celo
    green accent, terracotta destructive. Five total. */
 :root {
-  --font-geist-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-geist-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --font-instrument-serif: "Instrument Serif", Georgia, Cambria, "Times New Roman", Times, serif;
+  /* --font-geist-sans / --font-geist-mono are deliberately NOT declared here.
+     next/font (the `geist` package) sets them on <html> through the
+     GeistSans.variable / GeistMono.variable classes in app/layout.tsx. A second
+     declaration on :root would tie with those classes on specificity, leaving
+     stylesheet order to decide whether the bundled font is used. */
+  /* Family declared by the @fontsource/instrument-serif @font-face rules. */
+  --font-instrument-serif: "Instrument Serif";
   --background: oklch(0.135 0.008 264);
   --foreground: oklch(0.965 0.005 264);
   --card: oklch(0.165 0.01 264);
@@ -81,9 +85,9 @@
 }
 
 @theme inline {
-  --font-sans: var(--font-geist-sans), 'Geist Fallback', ui-sans-serif, system-ui;
-  --font-mono: var(--font-geist-mono), 'Geist Mono Fallback', ui-monospace;
-  --font-serif: var(--font-instrument-serif), ui-serif, Georgia;
+  --font-sans: var(--font-geist-sans, "Geist"), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-geist-mono, "Geist Mono"), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-serif: var(--font-instrument-serif), ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -130,18 +134,166 @@
     color-scheme: dark;
   }
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply bg-background font-sans text-foreground antialiased;
+    font-size: 1rem;
+    line-height: 1.5;
     font-feature-settings: 'ss01', 'cv11';
   }
-  /* Subtle grid texture for the cypherpunk feel */
+  /* Keep the compatibility hook, without a decorative texture behind products. */
   .bg-grid {
-    background-image:
-      linear-gradient(to right, oklch(0.22 0.01 264 / 0.6) 1px, transparent 1px),
-      linear-gradient(to bottom, oklch(0.22 0.01 264 / 0.6) 1px, transparent 1px);
-    background-size: 48px 48px;
-    background-position: -1px -1px;
+    background-image: none;
   }
   .text-balance {
     text-wrap: balance;
+  }
+  /* Reduced-motion guard. Near-zero durations (not `none`) so end states apply
+     and animationend/transitionend still fire. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Uppercase mono micro-label. */
+@utility micro-label {
+  @apply font-mono text-muted-foreground uppercase;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  letter-spacing: 0.12em;
+}
+
+/* Numeric figures are commerce information, not expressive display headings. */
+@utility figure-display {
+  @apply font-sans leading-tight;
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: -0.02em;
+}
+
+/* ==========================================================================
+   El Corredor: product tiles and aisle rails.
+   Consumed by components/product-tile.tsx, components/product-rail.tsx and
+   components/store/*. Everything below this line is additive.
+   ========================================================================== */
+
+/* A user-driven scroller without a visible scrollbar. Measured overflow
+   controls and the partial next product provide guidance. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Stable prices: neither item count nor card size changes their hierarchy. */
+@utility tile-price {
+  font-size: 1.0625rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  @media (width >= 40rem) {
+    font-size: 1.25rem;
+  }
+}
+
+/* Mobile shows a generous 200–260px tile and a glimpse of the next product.
+   Sparse desktop rails occupy their natural width, never empty grid columns. */
+@utility rail {
+  --rail-gutter: 1rem;
+  --rail-bleed: var(--rail-gutter);
+  --rail-gap: 1rem;
+  --rail-cell-width: clamp(12.5rem, 68vw, 16.25rem);
+  min-width: 0;
+  @media (width >= 64rem) {
+    --rail-bleed: 0px;
+    --rail-gap: 1.5rem;
+  }
+}
+
+/* The scrollable track: native horizontal scroll with momentum, proximity
+   snapping, and a scroll-padding equal to its inline padding so tiles come to
+   rest on the page column. Vertical overflow is clipped so the page keeps the
+   vertical gesture. The padding is room, not decoration: at least 4px on every
+   side so a tile's focus ring is never cut off, and more at the bottom for
+   44px touch targets. */
+@utility rail-track {
+  --rail-pad: max(var(--rail-bleed), 0.25rem);
+  margin-inline: calc(var(--rail-pad) * -1);
+  padding-inline: var(--rail-pad);
+  padding-block: 0.25rem 1.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--rail-pad);
+  -webkit-overflow-scrolling: touch;
+}
+
+/* A single intrinsic-width row; no cloned cells or carousel transforms. */
+@utility rail-list {
+  display: flex;
+  align-items: stretch;
+  width: max-content;
+  min-width: 100%;
+  gap: var(--rail-gap);
+}
+
+/* Equal upright cells, including when only one or two products exist. */
+@utility rail-cell {
+  flex: 0 0 auto;
+  width: var(--rail-cell-width);
+  min-width: 12.5rem;
+  max-width: 16.25rem;
+  scroll-snap-align: start;
+}
+
+/* Legacy hook: overflow guidance now comes from measured track controls. */
+@utility rail-progress {
+  display: none;
+}
+
+.catalog-media {
+  background: color-mix(in oklch, var(--muted) 35%, transparent);
+}
+
+.catalog-media[data-image-available="false"] {
+  background: color-mix(in oklch, var(--background), var(--secondary) 16%);
+  border: 1px solid var(--border);
+}
+
+.catalog-media-loading {
+  background: color-mix(in oklch, var(--background) 88%, var(--muted) 12%);
+  border: 1px solid var(--border);
+  border-radius: inherit;
+}
+
+/* Single clean price row baseline across grid and rail cards. */
+.catalog-price-slot {
+  min-height: 1.75rem;
+}
+
+/* Real catalog grids stay two columns on phones; desktop columns have an
+   intentional maximum width rather than stretching one product across a page. */
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(min(2, var(--catalog-count, 2)), minmax(0, 1fr));
+  gap: 2rem 1rem;
+  max-width: calc(var(--catalog-count, 4) * 17.5rem + (var(--catalog-count, 4) - 1) * 1.5rem);
+}
+
+@media (width >= 40rem) {
+  .catalog-grid {
+    grid-template-columns: repeat(min(3, var(--catalog-count, 3)), minmax(0, 17.5rem));
+    gap: 2.5rem 1.5rem;
+  }
+}
+
+@media (width >= 64rem) {
+  .catalog-grid {
+    grid-template-columns: repeat(var(--catalog-count, 4), minmax(0, 17.5rem));
   }
 }

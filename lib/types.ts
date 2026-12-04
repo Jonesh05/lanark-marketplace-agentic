@@ -28,6 +28,10 @@ export interface SmartWallet {
   created_at: string
 }
 
+export type StoreKycStatus = "pending" | "under_review" | "verified" | "rejected"
+
+export type PaymentRail = "celo_onchain" | "pse_colombia"
+
 export interface Store {
   id: string
   owner_id: string
@@ -37,11 +41,17 @@ export interface Store {
   logo_url: string | null
   banner_url?: string | null
   country: string | null
+  country_code?: string | null
+  kyc_status?: StoreKycStatus | null
   city?: string | null
   neighborhood?: string | null
   business_rubro?: string | null
   internal_tax_code?: string | null
   prep_time_minutes?: number | null
+  department_code?: string | null
+  municipality_code?: string | null
+  latitude?: number | null
+  longitude?: number | null
   delivery_coverage?: string | null
   business_category?: string | null
   ciiu_code?: string | null
@@ -74,6 +84,8 @@ export interface Product {
   tags: string[] | null
   price_USDM: number | null
   price_cop: number | null
+  sku?: string | null
+  negotiable?: boolean | null
   created_at: string
   // present when read from the public_catalog view (store brand, Rappi/Amazon style)
   store_id?: string | null
@@ -85,6 +97,9 @@ export interface Product {
   store_category?: string | null
   store_ciiu?: string | null
   store_logo_url?: string | null
+  store_country_code?: string | null
+  store_department_code?: string | null
+  store_municipality_code?: string | null
 }
 
 export type OfferStatus =
@@ -150,8 +165,29 @@ export interface Order {
   deposit_tx_hash?: string | null
   release_tx_hash?: string | null
   settled_at?: string | null
+  payment_rail?: PaymentRail | null
+  external_payment_ref?: string | null
+  protocol_fee_bps?: number | null
+  gross_cop?: number | null
+  protocol_fee_cop?: number | null
+  seller_net_cop?: number | null
   created_at: string
   confirmed_at: string | null
+}
+
+export interface DailyStoreSalesMetric {
+  store_id: string
+  shopkeeper_id: string
+  metric_date: string
+  orders_count: number
+  gross_cop: number
+  protocol_fee_cop: number
+  seller_net_cop: number
+  avg_ticket_cop: number
+  celo_onchain_orders: number
+  celo_onchain_gross_cop: number
+  pse_colombia_orders: number
+  pse_colombia_gross_cop: number
 }
 
 export interface OrderItem {

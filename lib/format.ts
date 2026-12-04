@@ -1,9 +1,9 @@
 /**
  * Format an integer-cents amount as a localized currency string.
- * Listings are stored as `price_cents` in their native currency (e.g., USD for some external imports, COP for native shops). Settlement happens in
- * cUSD on-chain.
+ * Listings are stored as `price_cents` in their native currency (COP by default
+ * for Colombian shops, or USD for external imports).
  */
-export function formatPrice(cents: number, currency = "USD"): string {
+export function formatPrice(cents: number, currency = "COP"): string {
   const value = (cents ?? 0) / 100
   const locale = currency === "COP" ? "es-CO" : "en-US"
   try {
@@ -23,6 +23,6 @@ export function shortAddress(addr: string | null | undefined): string {
 }
 
 /** Backwards-compat alias - existing callers passed COP-priced rows. */
-export function formatCop(cents: number, currency = "USD"): string {
+export function formatCop(cents: number, currency = "COP"): string {
   return formatPrice(cents, currency)
 }

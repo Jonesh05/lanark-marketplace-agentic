@@ -15,7 +15,8 @@ import {
   ESCROW_FACTORY_ABI,
 } from "@/lib/settlement/escrow"
 import { publicClient, USDMWeiToHuman, settlementChainId, explorerTxUrl } from "@/lib/celo"
-import { notifyUser } from "@/lib/notify"
+import { safeWei, formatCopm } from "@/lib/currency"
+import { notifyOrderParties } from "@/lib/notify/contacts"
 import { ensureOrderFundedEventAndPin } from "@/app/actions/vault"
 
 // ============================================================================
@@ -45,23 +46,12 @@ interface OrderRow {
   client_id: string
   shopkeeper_id: string
   status: string
+  fulfillment_status?: string | null
   amount_USDM_wei: string | null
   total_USDM_wei: string | null
   escrow_address: string | null
   purchase_ref: string | null
   delivery_vault_id?: string | null
-}
-
-function safeWei(value: string | number | bigint | null | undefined): bigint {
-  if (value === null || value === undefined || value === "") return BigInt(0)
-  if (typeof value === "bigint") return value
-  const raw = String(value).split(".")[0]
-  if (!/^-?\d+$/.test(raw)) return BigInt(0)
-  try {
-    return BigInt(raw)
-  } catch {
-    return BigInt(0)
-  }
 }
 
 function orderAmountWei(o: OrderRow): bigint {
@@ -191,7 +181,7 @@ export async function recordDeposit(orderId: string, txHash: string) {
   const { data: order } = await supabase
     .from("orders")
     .select(
-      "id, client_id, escrow_address, status, purchase_ref, total_USDM_wei, amount_USDM_wei, delivery_vault_id",
+      "id, client_id, shopkeeper_id, escrow_address, status, purchase_ref, total_USDM_wei, amount_USDM_wei, delivery_vault_id",
     )
     .eq("id", parsed.data.orderId)
     .single<OrderRow>()
@@ -261,19 +251,33 @@ export async function recordDeposit(orderId: string, txHash: string) {
     clientId: order.client_id,
     txHash: parsed.data.txHash,
     deliveryVaultId: order.delivery_vault_id,
+    emitNotification: false,
   })
 
-  // Notify buyer of successful funding
+  // Notify buyer and shopkeeper of confirmed payment + escrow protection
   try {
-    const { data: prof } = await supabase
-      .from("profiles").select("phone").eq("id", user.id).single()
+    const admin = createAdminClient()
     const ref = order.purchase_ref ?? order.id.slice(0, 8)
-    await notifyUser({
-      userId: user.id,
-      phone: prof?.phone ?? null,
-      kind: "order_paid",
+    const txUrl = explorerTxUrl(parsed.data.txHash)
+    const amountCopm = formatCopm(expectedWei)
+    const amountUsdm = USDMWeiToHuman(expectedWei)
+
+    await notifyOrderParties(admin, {
       orderId: order.id,
-      body: `LANARK: tu compra ${ref} fue pagada y está protegida en garantía. Sigue su estado: ${explorerTxUrl(parsed.data.txHash)}`,
+      clientId: order.client_id,
+      shopkeeperId: order.shopkeeper_id,
+      deliveryVaultId: order.delivery_vault_id,
+      purchaseRef: ref,
+      amountUsdm,
+      amountCopm,
+      amountWei: expectedWei.toString(),
+      escrowAddress: order.escrow_address,
+      txUrl,
+      kind: "order_paid",
+      buyerSubject: `Pago protegido en garantía · ${ref}`,
+      buyerBody: `LANARK: confirmamos tu pago de ${amountCopm} (${amountUsdm} USDm) para el pedido ${ref}. Tu PIN de entrega de 4 dígitos ya está disponible en tu panel. Comprobante: ${txUrl}`,
+      shopkeeperSubject: `Pago asegurado · prepara el despacho ${ref}`,
+      shopkeeperBody: `LANARK Comercio: el comprador pagó ${amountCopm} (${amountUsdm} USDm) por el pedido ${ref}. Revisa el destino cifrado en tu panel, despacha y solicita el PIN de 4 dígitos al entregar. Comprobante: ${txUrl}`,
     })
   } catch (err: unknown) {
     const reason = err instanceof Error ? err.name : "notify_skipped"
@@ -351,49 +355,102 @@ export async function releaseOrder(orderId: string) {
 
   const { data: order } = await supabase
     .from("orders")
-    .select("id, client_id, shopkeeper_id, status, escrow_address, purchase_ref")
+    .select(
+      "id, client_id, shopkeeper_id, status, fulfillment_status, delivery_vault_id, escrow_address, purchase_ref, total_USDM_wei, amount_USDM_wei",
+    )
     .eq("id", parsed.data.orderId)
     .single<OrderRow>()
   if (!order) return { ok: false as const, error: "No encontramos la orden." }
-  if (order.client_id !== user.id && order.shopkeeper_id !== user.id) {
+
+  const isBuyer = order.client_id === user.id
+  const isSeller = order.shopkeeper_id === user.id && !isBuyer
+  if (!isBuyer && !isSeller) {
     return { ok: false as const, error: "Esta orden no es tuya." }
   }
   if (order.status !== "escrowed") {
     return { ok: false as const, error: "Esta orden no está lista para liberar el pago.", status: order.status }
   }
+
+  const admin = createAdminClient()
+
+  // Trustless release invariant: sellers can NEVER unilaterally withdraw funds.
+  // Either the buyer directly confirms value/delivery received, OR the seller
+  // must have already validated the buyer's 4-digit delivery PIN (delivered + verified_at).
+  if (isSeller) {
+    let vaultQuery = admin
+      .from("delivery_vault")
+      .select("id, reception_pin_verified_at")
+    if (order.delivery_vault_id) {
+      vaultQuery = vaultQuery.eq("id", order.delivery_vault_id)
+    } else {
+      vaultQuery = vaultQuery.eq("order_id", order.id)
+    }
+    const { data: vaultRow } = await vaultQuery.maybeSingle<{
+      id: string
+      reception_pin_verified_at: string | null
+    }>()
+
+    if (order.fulfillment_status !== "delivered" || !vaultRow?.reception_pin_verified_at) {
+      return {
+        ok: false as const,
+        error:
+          "Liberación protegida: el comprador debe confirmar recepción o entregar el PIN de 4 dígitos primero.",
+      }
+    }
+  }
+
   if (!isWorkerConfigured() || !order.escrow_address) {
     return { ok: false as const, error: "La liberación on-chain no está disponible." }
   }
 
   try {
     const { txHash } = await releaseEscrow(order.id)
-    const admin = createAdminClient()
+    const nowIso = new Date().toISOString()
     await admin
       .from("orders")
       .update({
         status: "settled",
         release_tx_hash: txHash,
-        settled_at: new Date().toISOString(),
+        settled_at: nowIso,
+        ...(isBuyer && order.fulfillment_status !== "delivered"
+          ? { fulfillment_status: "delivered" }
+          : {}),
       })
       .eq("id", order.id)
     await admin.from("order_events").insert({
       order_id: order.id,
       actor_id: user.id,
       event_type: "settled",
-      payload: { status: "settled" },
+      payload: {
+        status: "settled",
+        confirmedBy: isBuyer ? "buyer" : "pin_verified_delivery",
+      },
       tx_hash: txHash,
     })
 
     try {
-      const { data: prof } = await admin
-        .from("profiles").select("phone").eq("id", order.client_id).single()
       const ref = order.purchase_ref ?? order.id.slice(0, 8)
-      await notifyUser({
-        userId: order.client_id,
-        phone: prof?.phone ?? null,
-        kind: "order_settled",
+      const txUrl = explorerTxUrl(txHash)
+      const wei = orderAmountWei(order)
+      const amountCopm = wei > BigInt(0) ? formatCopm(wei) : undefined
+      const amountUsdm = wei > BigInt(0) ? USDMWeiToHuman(wei) : undefined
+
+      await notifyOrderParties(admin, {
         orderId: order.id,
-        body: `LANARK: tu compra ${ref} se completó y el pago fue liberado al vendedor. Comprobante: ${explorerTxUrl(txHash)}`,
+        clientId: order.client_id,
+        shopkeeperId: order.shopkeeper_id,
+        deliveryVaultId: order.delivery_vault_id,
+        purchaseRef: ref,
+        amountUsdm,
+        amountCopm,
+        amountWei: wei > BigInt(0) ? wei.toString() : undefined,
+        escrowAddress: order.escrow_address,
+        txUrl,
+        kind: "order_settled",
+        buyerSubject: `Compra completada · ${ref}`,
+        buyerBody: `LANARK: confirmamos la entrega de tu pedido ${ref} y liberamos el pago al comercio. Comprobante: ${txUrl}`,
+        shopkeeperSubject: `Pago liberado en tu billetera · ${ref}`,
+        shopkeeperBody: `LANARK Comercio: el pago del pedido ${ref}${amountCopm ? ` por ${amountCopm}` : ""} fue liberado exitosamente a tu comercio. Comprobante: ${txUrl}`,
       })
     } catch (err: unknown) {
       const reason = err instanceof Error ? err.name : "notify_skipped"

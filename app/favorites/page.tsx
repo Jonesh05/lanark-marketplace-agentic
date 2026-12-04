@@ -28,9 +28,49 @@ interface FavoriteRow {
 }
 
   const rows = (favs ?? []) as unknown as FavoriteRow[]
-  const items = rows
+  const rawItems = rows
     .map((f) => (Array.isArray(f.products) ? f.products[0] : f.products))
     .filter((p): p is Product => Boolean(p))
+
+  const ownerIds = Array.from(
+    new Set(
+      rawItems
+        .map((p) => p.shopkeeper_id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  )
+  const storeById = new Map<string, { name: string | null; slug: string | null }>()
+  const storeByOwner = new Map<string, { name: string | null; slug: string | null }>()
+
+  if (ownerIds.length > 0) {
+    const { data: storeRows } = await supabase
+      .from("stores")
+      .select("id, owner_id, name, slug")
+      .in("owner_id", ownerIds)
+      .eq("active", true)
+
+    for (const s of (storeRows ?? []) as Array<{
+      id: string
+      owner_id: string
+      name: string | null
+      slug: string | null
+    }>) {
+      storeById.set(s.id, { name: s.name, slug: s.slug })
+      storeByOwner.set(s.owner_id, { name: s.name, slug: s.slug })
+    }
+  }
+
+  const items: Product[] = rawItems.map((p) => {
+    const matched =
+      (p.store_id ? storeById.get(p.store_id) : undefined) ??
+      (p.shopkeeper_id ? storeByOwner.get(p.shopkeeper_id) : undefined)
+    if (!matched) return p
+    return {
+      ...p,
+      store_name: p.store_name ?? matched.name,
+      store_slug: p.store_slug ?? matched.slug,
+    }
+  })
 
   return (
     <div className="min-h-svh">

@@ -90,10 +90,20 @@ export async function POST(req: NextRequest) {
     const { product_id, quantity } = parsed.data
 
     const { supabase } = await createRouteHandlerClient()
-    const { data: userRes } = await supabase.auth.getUser()
+    const { data: userRes, error: authError } = await supabase.auth.getUser()
     const user = userRes.user
-    if (!user)
+    if (authError || !user)
       return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle<{ role: string | null }>()
+    if (profileError)
+      return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+    if (profile?.role !== 'client')
+      return NextResponse.json({ ok: false, error: 'Solo las cuentas de comprador pueden agregar productos al carrito.' }, { status: 403 })
 
     // Read the product with select('*') so it works whether the live DB column
     // is named price_USDM or price_cusd.
@@ -105,12 +115,16 @@ export async function POST(req: NextRequest) {
     if (pErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
     if (!product || !product.active)
       return NextResponse.json({ ok: false, error: 'Este producto no está disponible.' }, { status: 404 })
+    if (product.shopkeeper_id === user.id)
+      return NextResponse.json({ ok: false, error: 'No puedes comprar tus propios productos.' }, { status: 403 })
+    if (
+      !Number.isSafeInteger(product.price_cents) ||
+      product.price_cents <= 0 ||
+      (product.currency !== 'COP' && product.currency !== 'USD')
+    )
+      return NextResponse.json({ ok: false, error: 'Este producto no tiene un precio válido.' }, { status: 409 })
     if (product.stock < quantity)
       return NextResponse.json({ ok: false, error: 'No hay suficiente stock.' }, { status: 409 })
-
-    const cart = await openCartId(supabase, user.id)
-    if (cart.error || !cart.id)
-      return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
 
     const rawPriceUSDM = product.price_USDM ?? product.price_cusd ?? null
     let unitWei = '0'
@@ -129,6 +143,11 @@ export async function POST(req: NextRequest) {
         { status: 409 },
       )
     }
+
+    // All authorization and price checks must finish before creating a cart.
+    const cart = await openCartId(supabase, user.id)
+    if (cart.error || !cart.id)
+      return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
 
     // If the item is already in the cart, increase the quantity; otherwise add.
     const { data: existing } = await supabase

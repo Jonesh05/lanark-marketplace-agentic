@@ -2,14 +2,12 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
-import { Check, MapPin, Search } from "lucide-react"
-import {
-  parseRegionCookie,
-  REGION_CITIES,
-  REGION_COUNTRY_NAMES,
-  type RequestRegion,
-} from "@/lib/geo"
+import { ArrowUpRightIcon, ChatIcon, SearchIcon } from "@/components/brand/icons"
+import { type RequestRegion } from "@/lib/geo"
+import { BrowseLocationPicker } from "@/components/location/browse-location-picker"
+import { StoreDiscovery } from "@/components/marketplace/store-discovery"
+import { discoveryHref } from "@/components/marketplace/discovery"
+import { MobileSearch } from "@/components/marketplace/mobile-search"
 
 export interface HeroStore {
   name: string
@@ -17,6 +15,8 @@ export interface HeroStore {
   category?: string | null
   country?: string | null
   city?: string | null
+  logoUrl?: string | null
+  municipalityCode?: string | null
 }
 
 export interface MarketplaceHeroBannerProps {
@@ -25,316 +25,76 @@ export interface MarketplaceHeroBannerProps {
   categories: Array<{ name: string; count: number }>
   totalProducts: number
   initialQuery?: string
-}
-
-function monogram(name: string): string {
-  const letters = name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((word) => word.charAt(0))
-    .join("")
-  return letters.toUpperCase() || "?"
-}
-
-function resolveCountryFromTimezone(tz: string): string | null {
-  const normalized = tz.trim()
-  if (normalized === "America/Bogota") return "CO"
-  if (
-    normalized === "America/Mexico_City" ||
-    normalized === "America/Monterrey" ||
-    normalized === "America/Guadalajara" ||
-    normalized === "America/Cancun" ||
-    normalized === "America/Tijuana" ||
-    normalized === "America/Merida"
-  ) {
-    return "MX"
-  }
-  if (normalized === "America/Lima") return "PE"
-  return null
+  storesLabel?: string
+  storesScopeName?: string | null
+  selectedRegion?: RequestRegion
+  onRegionChange?: (region: RequestRegion) => void
+  availableStores?: HeroStore[]
+  activeCategory?: string
+  activeStore?: string
+  storesError?: boolean
+  categoriesError?: boolean
 }
 
 export function MarketplaceHeroBanner({
-  region,
-  stores,
-  categories,
-  totalProducts,
-  initialQuery = "",
+  region, stores, categories, totalProducts, initialQuery = "",
+  selectedRegion, onRegionChange, availableStores, activeCategory, activeStore,
+  storesError = false, categoriesError = false,
 }: MarketplaceHeroBannerProps): React.JSX.Element {
-  const router = useRouter()
-  const hasQuery = initialQuery.trim().length > 0
-
-  const [activeCountry, setActiveCountry] = React.useState<string>(
-    region.country || "CO",
-  )
-  const [activeCity, setActiveCity] = React.useState<string>(
-    region.city || "Seleccionar ciudad",
-  )
-  const [isPickerOpen, setIsPickerOpen] = React.useState<boolean>(false)
-  const pickerRef = React.useRef<HTMLDivElement | null>(null)
-
-  React.useEffect(() => {
-    setActiveCountry(region.country || "CO")
-    setActiveCity(region.city || "Seleccionar ciudad")
-  }, [region.country, region.city])
-
-  React.useEffect(() => {
-    const saved = parseRegionCookie(document.cookie)
-    if (saved) {
-      setActiveCountry(saved.country)
-      setActiveCity(saved.city)
-      return
-    }
-
-    if (region.isDefaultFallback || region.city === "Seleccionar ciudad") {
-      try {
-        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-        if (tz) {
-          const detectedCountry = resolveCountryFromTimezone(tz)
-          if (detectedCountry) {
-            setActiveCountry(detectedCountry)
-          }
-        }
-      } catch (err) {
-        if (err instanceof Error) {
-          // Keep server fallback when Intl timezone resolution is unavailable
-        }
-      }
-    }
-  }, [region.isDefaultFallback, region.city])
-
-  React.useEffect(() => {
-    if (!isPickerOpen) return
-
-    function handlePointerDown(event: MouseEvent) {
-      if (
-        pickerRef.current &&
-        event.target instanceof Node &&
-        !pickerRef.current.contains(event.target)
-      ) {
-        setIsPickerOpen(false)
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setIsPickerOpen(false)
-      }
-    }
-
-    document.addEventListener("mousedown", handlePointerDown)
-    document.addEventListener("keydown", handleKeyDown)
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown)
-      document.removeEventListener("keydown", handleKeyDown)
-    }
-  }, [isPickerOpen])
-
-  function handleSelectCity(country: string, city: string) {
-    document.cookie = `lanark_region=${encodeURIComponent(JSON.stringify({ country, city }))}; path=/; max-age=31536000; SameSite=Lax`
-    setActiveCountry(country)
-    setActiveCity(city)
-    setIsPickerOpen(false)
-    router.refresh()
-  }
-
-  const countryEntries = Object.entries(REGION_CITIES)
+  const [localRegion, setLocalRegion] = React.useState(region)
+  const browseRegion = selectedRegion ?? localRegion
+  const filter = { q: initialQuery, category: activeCategory, store: activeStore }
+  const filtered = Boolean(initialQuery || activeCategory || activeStore)
 
   return (
-    <section className="border-b border-border/60 bg-background">
-      <div className="mx-auto flex max-w-6xl flex-col gap-8 px-4 py-12 sm:py-16">
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <div ref={pickerRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setIsPickerOpen((prev) => !prev)}
-                aria-expanded={isPickerOpen}
-                aria-haspopup="dialog"
-                className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card px-3.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:border-accent/60 focus:outline-none focus:ring-2 focus:ring-accent/40"
-              >
-                <span>
-                  📍 Enviar a: {activeCity}, {activeCountry} ▾
-                </span>
-              </button>
-
-              {isPickerOpen && (
-                <div
-                  role="dialog"
-                  aria-label="Seleccionar ciudad y país de entrega"
-                  className="absolute left-0 top-full z-50 mt-2 w-72 rounded-2xl border border-border/80 bg-card p-3 shadow-2xl shadow-black/40 sm:w-80"
-                >
-                  <div className="mb-2 flex items-center justify-between border-b border-border/60 pb-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                      <MapPin className="h-3 w-3 text-accent" />
-                      Selecciona tu ciudad
-                    </span>
-                    <span className="font-mono text-[10px] text-accent">
-                      {REGION_COUNTRY_NAMES[activeCountry] ?? activeCountry}
-                    </span>
-                  </div>
-
-                  <div className="flex max-h-72 flex-col gap-3 overflow-y-auto pr-1">
-                    {countryEntries.map(([countryCode, cities]) => {
-                      const countryLabel =
-                        REGION_COUNTRY_NAMES[countryCode] ?? countryCode
-                      return (
-                        <div key={countryCode} className="flex flex-col gap-1.5">
-                          <span className="px-2 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                            {countryLabel} ({countryCode})
-                          </span>
-                          <div className="grid grid-cols-2 gap-1">
-                            {cities.map((city) => {
-                              const isSelected =
-                                activeCountry === countryCode &&
-                                activeCity === city
-                              return (
-                                <button
-                                  key={`${countryCode}:${city}`}
-                                  type="button"
-                                  onClick={() =>
-                                    handleSelectCity(countryCode, city)
-                                  }
-                                  className={
-                                    "flex items-center justify-between gap-1.5 rounded-xl border px-2.5 py-1.5 text-left text-xs transition-colors " +
-                                    (isSelected
-                                      ? "border-accent bg-accent/15 font-medium text-accent"
-                                      : "border-border/50 bg-background/60 text-foreground hover:border-accent/50 hover:bg-background")
-                                  }
-                                >
-                                  <span className="truncate">{city}</span>
-                                  {isSelected && (
-                                    <Check className="h-3 w-3 shrink-0 text-accent" />
-                                  )}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
+    <>
+      <section aria-labelledby="marketplace-title" className="border-b border-border">
+        <div className="mx-auto max-w-7xl px-4 pb-6 pt-4 sm:px-6 lg:px-8 lg:pb-8">
+          <div className="mb-5 flex min-w-0 items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 sm:max-w-sm">
+              <BrowseLocationPicker
+              region={browseRegion}
+              automaticRegion={region}
+              stores={availableStores ?? stores}
+              onChange={(choice) => { setLocalRegion(choice); onRegionChange?.(choice) }}
+              />
             </div>
-
-            {totalProducts > 0 && (
-              <span className="font-mono text-[11px] text-muted-foreground">
-                {totalProducts}{" "}
-                {totalProducts === 1 ? "producto disponible" : "productos disponibles"}
-              </span>
-            )}
+            <MobileSearch filter={filter} />
           </div>
-
-          <h1 className="max-w-3xl font-serif text-4xl leading-[1.02] tracking-tight text-balance text-foreground sm:text-6xl">
-            Lo que buscas, directo de las tiendas de tu ciudad.
-          </h1>
-
-          <p className="max-w-xl text-base leading-relaxed text-muted-foreground">
-            Explora comercios verificados en{" "}
-            {activeCity === "Seleccionar ciudad"
-              ? REGION_COUNTRY_NAMES[activeCountry] ?? activeCountry
-              : `${activeCity}, ${REGION_COUNTRY_NAMES[activeCountry] ?? activeCountry}`}{" "}
-            y compra con entrega protegida.
-          </p>
-
-          <form
-            action="/"
-            method="GET"
-            className="flex w-full max-w-2xl items-center gap-2 rounded-2xl border border-border/80 bg-card p-2 transition-colors focus-within:border-accent/60"
-          >
-            <Search
-              aria-hidden
-              className="ml-3 h-4 w-4 shrink-0 text-muted-foreground"
-            />
-            <input
-              type="search"
-              name="q"
-              defaultValue={initialQuery}
-              placeholder="Busca productos, tiendas o categorías en tu ciudad..."
-              aria-label="Busca productos, tiendas o categorías en tu ciudad"
-              className="h-11 w-full bg-transparent px-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="inline-flex h-11 shrink-0 items-center justify-center rounded-xl bg-accent px-5 text-sm font-medium text-accent-foreground transition hover:brightness-110"
-            >
-              Buscar
-            </button>
-          </form>
-
-          {categories.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {categories.slice(0, 5).map((c) => (
-                <Link
-                  key={c.name}
-                  href={`/?category=${encodeURIComponent(c.name)}`}
-                  className="rounded-full border border-border/70 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-accent/50 hover:text-foreground"
-                >
-                  {c.name}
-                </Link>
-              ))}
+          <div className="grid min-w-0 grid-cols-1 items-end gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-12">
+            <div className="min-w-0">
+              <h1 id="marketplace-title" className="max-w-3xl font-serif text-4xl leading-[1.05] tracking-tight text-foreground sm:text-6xl">
+                ¿Qué necesitas <span className="text-accent">hoy?</span>
+              </h1>
+              <p className="mt-3 hidden text-base leading-relaxed text-muted-foreground sm:block">Explora productos y conoce quién los vende.</p>
+              <form action="/" method="GET" role="search" className="mt-5 hidden min-h-14 min-w-0 max-w-full items-center gap-2 rounded-xl border border-foreground/20 bg-foreground p-1.5 text-background focus-within:ring-2 focus-within:ring-accent sm:flex">
+                {activeCategory && <input type="hidden" name="category" value={activeCategory} />}
+                {activeStore && <input type="hidden" name="store" value={activeStore} />}
+                <SearchIcon className="ml-2 size-5 shrink-0 opacity-60 sm:ml-3" />
+                <input type="search" name="q" defaultValue={initialQuery} maxLength={160} placeholder="¿Qué estás buscando?" aria-label="Buscar productos" className="min-h-11 w-0 min-w-0 flex-1 bg-transparent px-1 text-base placeholder:text-background/60 focus:outline-none" />
+                <button type="submit" className="min-h-11 shrink-0 rounded-lg bg-background px-4 text-sm font-medium text-foreground hover:bg-background/90 sm:px-6">Buscar</button>
+              </form>
             </div>
-          )}
+            <Link href="/app" className="group flex min-w-0 items-center gap-4 rounded-xl border border-accent/25 bg-accent/5 p-4 transition-colors hover:border-accent/60 focus-visible:outline-2 focus-visible:outline-accent lg:block lg:p-5">
+              <ChatIcon className="size-6 shrink-0 text-accent lg:mb-4" />
+              <div className="min-w-0 flex-1">
+                <span className="flex items-center justify-between gap-3 text-base font-medium">Compra con el agente <ArrowUpRightIcon className="size-5 shrink-0 text-accent" /></span>
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Cuéntale qué necesitas y continúa en el chat.</p>
+              </div>
+            </Link>
+          </div>
+          <nav aria-label="Categorías del catálogo" className="mt-6 flex items-center gap-1 overflow-x-auto border-t border-border pt-2">
+            <Link href={discoveryHref(filter, { category: undefined })} aria-current={!activeCategory ? "page" : undefined} className={`inline-flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm ${!activeCategory ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>Todo</Link>
+            {categories.map((category) => (
+              <Link key={category.name} href={discoveryHref(filter, { category: category.name })} aria-current={activeCategory === category.name ? "page" : undefined} className={`inline-flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm capitalize ${activeCategory === category.name ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+                {category.name}<span className="text-xs tabular-nums text-muted-foreground">{category.count}</span>
+              </Link>
+            ))}
+          </nav>
+          {categoriesError && <p role="status" className="mt-2 text-sm text-muted-foreground">No pudimos cargar las categorías. Puedes buscar productos o recargar la página.</p>}
         </div>
-
-        {/* Section A: Matching Verified Stores */}
-        <div className="flex flex-col gap-3">
-          <h2 className="font-mono text-[11px] uppercase tracking-[0.2em] text-muted-foreground">
-            {hasQuery
-              ? "TIENDAS VERIFICADAS QUE VENDEN ESTO"
-              : "TIENDAS VERIFICADAS EN TU REGIÓN"}
-          </h2>
-
-          {stores.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {hasQuery
-                ? "Ninguna tienda verificada de tu región vende esto todavía."
-                : "Aún no hay tiendas activas en esta región."}
-            </p>
-          ) : (
-            <ul className="-mx-4 flex snap-x gap-3 overflow-x-auto px-4 pb-2">
-              {stores.map((store) => (
-                <li key={store.slug} className="snap-start">
-                  <Link
-                    href={`/store/${store.slug}`}
-                    className="flex w-64 flex-col justify-between gap-3 rounded-2xl border border-border/70 bg-card p-4 transition-colors hover:border-accent/50"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span
-                        aria-hidden
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/10 font-serif text-base text-accent"
-                      >
-                        {monogram(store.name)}
-                      </span>
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {store.name}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {store.category && (
-                            <span className="inline-flex w-fit items-center truncate rounded-md border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                              {store.category}
-                            </span>
-                          )}
-                          {store.city && (
-                            <span className="inline-flex w-fit items-center truncate rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                              {store.city}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="truncate text-xs text-accent">
-                      Ver {store.name} ↗
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-    </section>
+      </section>
+      <StoreDiscovery stores={stores} region={browseRegion} filtered={filtered} error={storesError} totalProducts={totalProducts} />
+    </>
   )
 }

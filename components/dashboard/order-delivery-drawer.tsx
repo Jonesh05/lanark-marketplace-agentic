@@ -33,9 +33,9 @@ import {
   getDeliveryDetailsForOrder,
   dispatchOrderWithNotification,
   verifyOrderReceptionPin,
-  type PlaintextDeliveryRecord,
   type OrderDeliveryMeta,
 } from "@/app/actions/vault"
+import type { PlaintextDeliveryRecord } from "@/lib/vault/funded-pin"
 import { releaseOrder } from "@/app/actions/settlement"
 
 export interface OrderDeliveryDrawerProps {
@@ -178,7 +178,13 @@ export function OrderDeliveryDrawer({
               maxPinAttempts: 5,
             },
       )
-      toast.success("Pedido despachado y notificación enviada al cliente")
+      if (res.notificationStatus === "sent" || res.notificationStatus === "dispatched") {
+        toast.success("Pedido despachado y notificación enviada al cliente")
+      } else if (res.notificationStatus === "unconfigured" || res.notificationStatus === "skipped") {
+        toast.success("Pedido despachado (aviso externo pendiente sin proveedor configurado)")
+      } else {
+        toast.success("Pedido marcado como despachado")
+      }
     } finally {
       setDispatching(false)
     }
@@ -470,7 +476,7 @@ export function OrderDeliveryDrawer({
                     <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-400">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
-                        Pedido despachado · Notificación enviada al celular protegido del comprador.
+                        Pedido despachado · El evento de despacho quedó registrado para notificar al comprador por los canales activos.
                       </span>
                     </div>
                   ) : (

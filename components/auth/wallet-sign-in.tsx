@@ -12,7 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Wallet, Loader2, ArrowRight, Power, ShoppingCart, MessageSquare } from "lucide-react"
+import { Wallet, Loader2, ArrowRight, Power, ShoppingCart } from "lucide-react"
 import { shortAddress } from "@/lib/format"
 import { useIsMiniPay } from "@/hooks/use-minipay"
 import { projectId } from "@/lib/reown/config"
@@ -146,9 +146,9 @@ export function WalletSignIn({
       }
 
       if (intent?.action === "negotiate") {
-        toast.success("Sesión iniciada. Abriendo negociación ✓")
+        toast.info("Este producto se compra al precio publicado.")
         onSuccess?.()
-        window.location.assign(`/marketplace/${intent.productId}?negotiate=1`)
+        window.location.assign(`/marketplace/${intent.productId}`)
         return
       }
 
@@ -184,7 +184,7 @@ export function WalletSignIn({
         ) : (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            Initializing…
+            Inicializando…
           </>
         )}
       </Button>
@@ -199,7 +199,7 @@ export function WalletSignIn({
       return (
         <Button size="lg" className="h-12 w-full justify-center gap-3" disabled>
           <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting MiniPay wallet…
+          Conectando billetera MiniPay…
         </Button>
       )
     }
@@ -220,7 +220,7 @@ export function WalletSignIn({
         type="button"
       >
         <span className="flex items-center gap-3">
-          <Wallet className="h-4 w-4" /> Open wallet or social login
+          <Wallet className="h-4 w-4" /> Conectar billetera o correo
         </span>
         <ArrowRight className="h-4 w-4 opacity-60" />
       </Button>
@@ -233,7 +233,7 @@ export function WalletSignIn({
         <div className="flex items-center gap-2">
           <span className="block h-1.5 w-1.5 rounded-full bg-accent" />
           <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-            Connected
+            Conectado
           </span>
           <span className="font-mono text-[11px] text-foreground">
             {shortAddress(address)}
@@ -245,7 +245,7 @@ export function WalletSignIn({
             onClick={() => disconnectAsync()}
             className="flex items-center gap-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground transition hover:text-foreground"
           >
-            <Power className="h-3 w-3" /> Switch
+            <Power className="h-3 w-3" /> Cambiar
           </button>
         )}
       </div>
@@ -262,7 +262,11 @@ export function WalletSignIn({
           ) : (
             <Wallet className="h-4 w-4" />
           )}
-          {submitting ? "Sign the message..." : `Sign in as ${role}`}
+          {submitting
+            ? "Firma el mensaje en tu billetera…"
+            : role === "shopkeeper"
+              ? "Ingresar como comercio"
+              : "Ingresar como comprador"}
         </span>
         {!submitting && <ArrowRight className="h-4 w-4 opacity-60" />}
       </Button>
@@ -313,9 +317,9 @@ export function DeferredAuthModal() {
 
   if (!open) return null
 
-  const isNegotiate = intent?.action === "negotiate"
-  const headerTitle = isNegotiate
-    ? "Inicia sesión para negociar este producto"
+  const isLegacyIntent = intent?.action === "negotiate"
+  const headerTitle = isLegacyIntent
+    ? "Inicia sesión para ver este producto"
     : "Inicia sesión para agregar este producto a tu carrito"
 
   return (
@@ -326,12 +330,8 @@ export function DeferredAuthModal() {
       >
         <DialogHeader className="gap-2 text-left">
           <div className="inline-flex w-fit items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-widest text-accent">
-            {isNegotiate ? (
-              <MessageSquare className="h-3 w-3" />
-            ) : (
-              <ShoppingCart className="h-3 w-3" />
-            )}
-            <span>{isNegotiate ? "Negociación directa" : "Compra rápida"}</span>
+            <ShoppingCart className="h-3 w-3" />
+            <span>Tu compra en LANARK</span>
           </div>
           <DialogTitle className="font-serif text-2xl leading-tight tracking-tight text-balance">
             {headerTitle}
@@ -346,9 +346,9 @@ export function DeferredAuthModal() {
                 .{" "}
               </>
             ) : null}
-            {isNegotiate
-              ? "Al confirmar tu acceso, te llevaremos directamente a enviar tu oferta al vendedor."
-              : "Al confirmar tu acceso, agregaremos el producto automáticamente a tu carrito para continuar con el pago en USDm."}
+            {isLegacyIntent
+              ? "Volverás al producto para consultar su precio y disponibilidad."
+              : "Al confirmar tu acceso, agregaremos el producto a tu carrito. Podrás revisar el total antes de pagar."}
           </DialogDescription>
         </DialogHeader>
 

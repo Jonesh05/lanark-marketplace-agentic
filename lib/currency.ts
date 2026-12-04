@@ -18,7 +18,7 @@ export const OPERATIONAL_SYMBOL = "COPm"
 
 const WEI_PER_USDM = 10 ** USDM_DECIMALS
 
-function safeWei(value: bigint | string | number | null | undefined): bigint {
+export function safeWei(value: bigint | string | number | null | undefined): bigint {
   if (value === null || value === undefined || value === "") return BigInt(0)
   if (typeof value === "bigint") return value
   const raw = String(value).split(".")[0].replace(/[^0-9-]/g, "")

@@ -54,7 +54,7 @@ export function ProfileSettings({
         displayName: displayName.trim() || null,
       })
       if (!res.ok) toast.error(res.error)
-      else toast.success("Profile updated.")
+      else toast.success("Perfil actualizado.")
     })
   }
 
@@ -66,7 +66,7 @@ export function ProfileSettings({
         taxId: taxId.trim() || null,
       })
       if (!res.ok) toast.error(res.error)
-      else toast.success(store ? "Store updated." : "Store created.")
+      else toast.success(store ? "Tienda actualizada." : "Tienda creada.")
     })
   }
 
@@ -74,45 +74,45 @@ export function ProfileSettings({
     <main className="mx-auto flex max-w-3xl flex-col gap-10 px-4 py-10">
       <header className="flex flex-col gap-2 border-b border-border/60 pb-6">
         <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-          Profile settings
+          Configuración
         </span>
-        <h1 className="font-serif text-4xl tracking-tight">Your account</h1>
+        <h1 className="font-serif text-4xl tracking-tight">Tu cuenta</h1>
       </header>
 
       <form onSubmit={handleIdentitySubmit} className="flex flex-col gap-6">
         <section className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-6">
           <div className="flex items-center gap-3">
             <User className="h-4 w-4 text-accent" />
-            <h2 className="text-sm font-medium">Identity</h2>
+            <h2 className="text-sm font-medium">Identidad</h2>
           </div>
 
           <div className="flex flex-col gap-4 pl-7">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="wallet" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Wallet address
+                Billetera
               </Label>
               <div className="flex items-center gap-2 font-mono text-sm">
                 <span className="block h-2 w-2 rounded-full bg-accent" />
-                {profile.primary_address ? shortAddress(profile.primary_address) : "No wallet linked"}
+                {profile.primary_address ? shortAddress(profile.primary_address) : "Sin billetera vinculada"}
               </div>
             </div>
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="displayName" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Display name
+                Nombre
               </Label>
               <Input
                 id="displayName"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your display name"
+                placeholder="Tu nombre"
                 maxLength={50}
               />
             </div>
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="phone" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Mobile number
+                Teléfono
               </Label>
               <PhoneField
                 e164={profile.phone}
@@ -123,7 +123,7 @@ export function ProfileSettings({
                 }}
               />
               <span className="font-mono text-[10px] text-muted-foreground">
-                For purchase confirmations and abandoned-cart links (SMS). Default +57.
+                Para avisos de tus pedidos.
               </span>
             </div>
           </div>
@@ -132,28 +132,24 @@ export function ProfileSettings({
         <section className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-6">
           <div className="flex items-center gap-3">
             <ShieldCheck className="h-4 w-4 text-accent" />
-            <h2 className="text-sm font-medium">Role</h2>
+            <h2 className="text-sm font-medium">Tipo de cuenta</h2>
           </div>
 
           <div className="flex flex-col gap-3 pl-7">
             <p className="text-sm text-muted-foreground">
-              Your role is set when you first sign in and stays locked. It keeps the
-              seller and client surfaces strictly separated.
+              Tipo de cuenta asignado al registrarte.
             </p>
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-2 rounded-full border border-accent/40 bg-accent/10 px-3 py-1 font-mono text-[11px] uppercase tracking-widest text-accent">
                 <span className="block h-1.5 w-1.5 rounded-full bg-accent" />
-                {isShopkeeper ? "Shopkeeper" : "Client"}
-              </span>
-              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                locked
+                {isShopkeeper ? "Comercio" : "Comprador"}
               </span>
             </div>
           </div>
         </section>
 
         <Button type="submit" disabled={pending} className="h-11 self-end">
-          {pending ? "Saving…" : "Save changes"}
+          {pending ? "Guardando…" : "Guardar cambios"}
         </Button>
       </form>
 
@@ -162,18 +158,17 @@ export function ProfileSettings({
           <section className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-6">
             <div className="flex items-center gap-3">
               <StoreIcon className="h-4 w-4 text-accent" />
-              <h2 className="text-sm font-medium">Store</h2>
+              <h2 className="text-sm font-medium">Tu tienda</h2>
             </div>
 
             <div className="flex flex-col gap-4 pl-7">
               <p className="text-sm text-muted-foreground">
-                This is your brand — clients browse and find you by this name
-                (e.g. "El Cafecito"). You can rename it anytime.
+                Así te encuentran los compradores en el catálogo. Puedes cambiarlo cuando quieras.
               </p>
 
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="storeName" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                  Business name
+                  Nombre del comercio
                 </Label>
                 <Input
                   id="storeName"
@@ -187,7 +182,7 @@ export function ProfileSettings({
 
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="taxId" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                  Tax ID (NIT/RUT) · optional
+                  NIT / Identificación tributaria (opcional)
                 </Label>
                 <Input
                   id="taxId"
@@ -197,16 +192,16 @@ export function ProfileSettings({
                   maxLength={40}
                 />
                 <span className="font-mono text-[10px] text-muted-foreground">
-                  Simple KYC identifier, off-chain. Used for invoicing only.
+                  Opcional. Se usa únicamente para facturación.
                 </span>
               </div>
 
               {store?.slug && (
                 <div className="flex flex-col gap-1.5">
                   <Label className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                    Storefront slug
+                    Enlace de tienda pública
                   </Label>
-                  <span className="font-mono text-sm text-foreground">/?store={store.slug}</span>
+                  <span className="font-mono text-sm text-foreground">/store/{store.slug}</span>
                 </div>
               )}
             </div>
@@ -217,7 +212,7 @@ export function ProfileSettings({
             disabled={storePending || storeName.trim().length < 2}
             className="h-11 self-end"
           >
-            {storePending ? "Saving…" : store ? "Save store" : "Create store"}
+            {storePending ? "Guardando…" : store ? "Guardar tienda" : "Crear tienda"}
           </Button>
         </form>
       )}
@@ -225,12 +220,12 @@ export function ProfileSettings({
       <section className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <History className="h-4 w-4 text-accent" />
-          <h2 className="text-sm font-medium">Activity log</h2>
+          <h2 className="text-sm font-medium">Actividad reciente</h2>
         </div>
 
         {auditLog.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border/60 bg-card/30 px-6 py-10 text-center text-sm text-muted-foreground">
-            No activity recorded yet.
+            Aún no hay actividad registrada.
           </div>
         ) : (
           <ul className="divide-y divide-border/60 rounded-xl border border-border/60 bg-card/40">
@@ -242,7 +237,7 @@ export function ProfileSettings({
                     <span className="capitalize">{entry.action}</span> {entry.entity_type}
                   </span>
                   <span className="font-mono text-[10px] text-muted-foreground">
-                    {new Date(entry.created_at).toLocaleString()}
+                    {new Date(entry.created_at).toLocaleString("es-CO")}
                   </span>
                   {Object.entries(entry.changes).length > 0 && (
                     <div className="mt-1 flex flex-wrap gap-2">

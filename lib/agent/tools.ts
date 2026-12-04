@@ -2,8 +2,12 @@ import { tool } from "ai"
 import { z } from "zod"
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { erc20Abi, isAddress } from "viem"
-import { USDM_ADDRESS, publicClient, USDMWeiToHuman, USDMToWei } from "@/lib/celo"
-import { productUSDM, priceMajor, priceLabel, productUnitPriceWeiStr } from "@/lib/pricing"
+import { USDM_ADDRESS, publicClient, USDMWeiToHuman } from "@/lib/celo"
+import { formatCopm } from "@/lib/currency"
+import { productUSDM, priceMajor, productUnitPriceWeiStr } from "@/lib/pricing"
+import { isPaidOrderStatus, parseWei } from "@/lib/metrics/seller"
+import { reviewDeliveryStructure, ROAD_TYPES } from "@/lib/address/structure"
+import { hasCatalogPrice, formatCatalogPrice } from "@/lib/catalog-price"
 
 // ============================================================================
 // BigInt & Stream Serialization Sanitizer
@@ -58,7 +62,8 @@ export const CatalogItemSchema = z.object({
   priceCents: z.number().int().positive(),
   currency: z.enum(["COP", "USD"]),
   priceUSDM: z.string().trim().regex(/^\d+(\.\d{1,18})?$/).optional(),
-  minNegotiationPct: z.number().min(82).max(100).default(82),
+  // Deprecated compatibility input. It has no effect on prices or purchases.
+  minNegotiationPct: z.number().optional(),
   stock: z.number().int().nonnegative().default(0),
 })
 
@@ -92,6 +97,7 @@ export function calculateStorePerformance(
     if (timeRange === "all") return true
     const timeStr = o.createdAt ?? o.created_at ?? ""
     const hours = (Date.now() - new Date(timeStr).getTime()) / (1000 * 60 * 60)
+    if (!Number.isFinite(hours) || hours < 0) return false
     if (timeRange === "24h") return hours <= 24
     if (timeRange === "7d") return hours <= 24 * 7
     if (timeRange === "30d") return hours <= 24 * 30
@@ -99,7 +105,7 @@ export function calculateStorePerformance(
   })
 
   const totalOrders = filtered.length
-  const settledOrders = filtered.filter((o) => o.status === "settled" || o.status === "escrowed")
+  const settledOrders = filtered.filter((o) => isPaidOrderStatus(o.status))
   const gmvWei = settledOrders.reduce((sum, o) => {
     const raw =
       o.totalUSDMWei ??
@@ -108,11 +114,12 @@ export function calculateStorePerformance(
       o.amount_USDM_wei ??
       o.amount_cusd_wei ??
       "0"
-    return sum + BigInt(String(raw))
+    const amount = parseWei(String(raw))
+    return sum + (amount > BigInt(0) ? amount : BigInt(0))
   }, BigInt(0))
   const gmvUSDM = Number(gmvWei / BigInt("10000000000000000")) / 100 // Convert wei to 2-decimal number
 
-  const aovUSDM = totalOrders > 0 ? Number((gmvUSDM / totalOrders).toFixed(2)) : 0
+  const aovUSDM = settledOrders.length > 0 ? Number((gmvUSDM / settledOrders.length).toFixed(2)) : 0
   const conversionRatePct = totalOrders > 0 ? Number(((settledOrders.length / totalOrders) * 100).toFixed(1)) : 0
 
   return {
@@ -201,33 +208,21 @@ export const GetPricingBandAdviceInputSchema = z.object({
   competitorAvgUSDM: z.number().positive().optional(),
 })
 
-export function calculatePricingBandAdvice({
-  currentPriceUSDM,
-  competitorAvgUSDM,
-}: {
+/** @deprecated No validated demand model exists; never manufacture price/lift advice. */
+export function calculatePricingBandAdvice(input: {
   currentPriceUSDM: number
   competitorAvgUSDM?: number
 }) {
-  const floor82 = Number((currentPriceUSDM * 0.82).toFixed(2))
-  const ceiling100 = currentPriceUSDM
-
-  let optimalPrice = currentPriceUSDM
-  let expectedLiftPct = 0
-
-  if (competitorAvgUSDM && competitorAvgUSDM < currentPriceUSDM) {
-    const target = Math.max(floor82 * 1.05, competitorAvgUSDM)
-    optimalPrice = Number(target.toFixed(2))
-    expectedLiftPct = 18.5
-  } else {
-    expectedLiftPct = 5.0
-  }
-
+  void input
   return {
-    floor82,
-    ceiling100,
-    optimalPrice,
-    expectedLiftPct,
-    negotiationBandActive: true,
+    ok: false as const,
+    error: "pricing_advice_unavailable" as const,
+    floor82: null,
+    ceiling100: null,
+    optimalPrice: null,
+    expectedLiftPct: null,
+    negotiationBandActive: false,
+    explanation: "No hay un modelo validado para recomendar precios o proyectar ventas. Solo el vendedor define precios y promociones; las compras usan el precio publicado.",
   }
 }
 
@@ -361,6 +356,9 @@ interface ProductDbRow {
   price_cusd?: number | string | null
   shopkeeper_id?: string | null
   cost_cents?: number | null
+  store_name?: string | null
+  store_slug?: string | null
+  store_id?: string | null
 }
 
 const SEARCH_STOP_WORDS = new Set([
@@ -368,6 +366,12 @@ const SEARCH_STOP_WORDS = new Set([
   "qué",
   "producto",
   "productos",
+  "cosa",
+  "cosas",
+  "nada",
+  "esto",
+  "eso",
+  "aquello",
   "no",
   "importa",
   "el",
@@ -384,11 +388,22 @@ const SEARCH_STOP_WORDS = new Set([
   "comprar",
   "quiero",
   "venden",
+  "vender",
+  "vende",
   "hay",
   "tienen",
+  "tienes",
   "algo",
+  "algun",
+  "algún",
+  "alguna",
+  "algunos",
+  "algunas",
   "un",
   "una",
+  "uno",
+  "unos",
+  "unas",
   "me",
   "mi",
   "mis",
@@ -406,22 +421,132 @@ const SEARCH_STOP_WORDS = new Set([
   "ver",
   "buscar",
   "busca",
+  "busco",
+  "necesito",
   "dame",
   "todos",
   "todo",
+  "hola",
+  "buenas",
+  "porfa",
+  "favor",
+  "ayuda",
+  "ayudame",
+  "ayúdame",
+  "solo",
+  "sola",
+  "como",
+  "sea",
+  "precio",
+  "cuanto",
+  "cuánto",
+  "cuesta",
+  "vale",
+  "valen",
   "catalogo",
   "catálogo",
 ])
 
-function extractSearchToken(rawQuery?: string | null): string {
-  if (!rawQuery) return ""
-  return rawQuery
+function normalizeSearchText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+}
+
+function escapePostgrestLike(token: string): string {
+  return token.replace(/[,()*%\\]/g, "")
+}
+
+function extractSearchTokens(rawQuery?: string | null): string[] {
+  if (!rawQuery) return []
+  const seen = new Set<string>()
+  const tokens: string[] = []
+  const parts = rawQuery
     .replace(/[^\p{L}\p{N}\s\-_]/gu, " ")
     .split(/\s+/)
     .map((w) => w.trim())
-    .filter((w) => w.length > 0 && !SEARCH_STOP_WORDS.has(w.toLowerCase()))
-    .join(" ")
-    .trim()
+
+  for (const part of parts) {
+    if (!part) continue
+    const rawLower = part.toLowerCase()
+    const normalized = normalizeSearchText(part)
+    if (!normalized || normalized.length < 2) continue
+    if (SEARCH_STOP_WORDS.has(rawLower) || SEARCH_STOP_WORDS.has(normalized)) continue
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      tokens.push(normalized)
+    }
+  }
+  return tokens
+}
+
+function extractSearchToken(rawQuery?: string | null): string {
+  return extractSearchTokens(rawQuery).join(" ").trim()
+}
+
+function scoreCatalogMatch(row: ProductDbRow, tokens: string[]): number {
+  if (tokens.length === 0) return 1
+
+  const title = normalizeSearchText(row.title ?? "")
+  const brand = normalizeSearchText(row.brand ?? "")
+  const category = normalizeSearchText(row.category ?? "")
+  const store = normalizeSearchText(row.store_name ?? "")
+  const description = normalizeSearchText(row.description ?? "")
+  const tags = normalizeSearchText((row.tags ?? []).join(" "))
+
+  const titleWords = title.split(/[^a-z0-9]+/).filter(Boolean)
+  const descWords = description.split(/[^a-z0-9]+/).filter(Boolean)
+
+  const matchesWordOrPrefix = (words: string[], field: string, token: string): "word" | "sub" | null => {
+    const stem = token.length > 4 && token.endsWith("s") ? token.slice(0, -1) : token
+    if (words.some((w) => w === token || w === stem || w.startsWith(stem) || (stem.length >= 4 && stem.startsWith(w) && w.length >= 4))) {
+      return "word"
+    }
+    if (token.length >= 4 && field.includes(token)) return "sub"
+    return null
+  }
+
+  let totalScore = 0
+  let matchedDistinctTokens = 0
+  let matchedInPrimaryField = 0
+
+  for (const token of tokens) {
+    let tokenScore = 0
+    const titleHit = matchesWordOrPrefix(titleWords, title, token)
+    if (titleHit === "word") {
+      tokenScore += 14
+      matchedInPrimaryField += 1
+    } else if (titleHit === "sub") {
+      tokenScore += 8
+      matchedInPrimaryField += 1
+    }
+
+    if (brand.includes(token) || category.includes(token) || store.includes(token) || tags.includes(token)) {
+      tokenScore += 9
+      matchedInPrimaryField += 1
+    }
+
+    const descHit = matchesWordOrPrefix(descWords, description, token)
+    if (descHit === "word") {
+      tokenScore += 4
+    }
+
+    if (tokenScore > 0) {
+      matchedDistinctTokens += 1
+      totalScore += tokenScore
+    }
+  }
+
+  if (matchedDistinctTokens === 0) return 0
+  if (tokens.length === 1) {
+    return matchedInPrimaryField > 0 || totalScore >= 4 ? totalScore : 0
+  }
+  const required = Math.max(1, Math.ceil(tokens.length * 0.5))
+  if (matchedDistinctTokens < required || matchedInPrimaryField === 0) {
+    return 0
+  }
+  return totalScore
 }
 
 function mapProductRow(p: ProductDbRow) {
@@ -433,12 +558,19 @@ function mapProductRow(p: ProductDbRow) {
     currency: p.currency,
     price: priceMajor(p.price_cents),
     priceUSDM: Number(productUSDM(p.price_cents, p.currency, rawPriceUSDM).toFixed(2)),
-    priceLabel: priceLabel(p.price_cents, p.currency, rawPriceUSDM),
+    priceLabel: hasCatalogPrice(p.price_cents, p.currency)
+      ? `${formatCatalogPrice(p.price_cents, p.currency)} ${p.currency}`
+      : "Precio no disponible",
+    purchasable: hasCatalogPrice(p.price_cents, p.currency) && p.stock > 0,
+    storeName: p.store_name ?? null,
+    storeSlug: p.store_slug ?? null,
+    storeId: p.store_id ?? null,
+    merchantId: p.shopkeeper_id ?? null,
     stock: p.stock,
     image_url: p.image_url ?? null,
     thumbnail_url: p.thumbnail_url ?? null,
     settle_token: p.settle_token ?? "USDM",
-    source: p.source ?? "native",
+    source: p.source ?? null,
     category: p.category ?? null,
     brand: p.brand ?? null,
     rating: p.rating ?? null,
@@ -453,15 +585,133 @@ const GUEST_AUTH_REQUIRED_RESPONSE = {
   message: "Inicia sesión para confirmar tu pedido o agregar productos a tu carrito.",
 }
 
+export const AgentCartInputSchema = z.object({
+  productId: z.string().uuid(),
+  quantity: z.number().int().min(1).max(100000),
+})
+
+function cartFailure(error: string, message: string, uncertain = false) {
+  return {
+    ok: false as const, error, message,
+    mutationState: uncertain ? "unknown" as const : "not_applied" as const,
+    nextStep: uncertain ? "view_cart_before_retry" as const : "review_cart" as const,
+  }
+}
+
+function missingCartPriceColumn(error: { code?: string; message?: string } | null, column = "unit_price_USDM_wei") {
+  return Boolean(error && ["42703", "PGRST204"].includes(error.code ?? "") &&
+    error.message?.includes(column))
+}
+
+/** Same server-read price convention as shopping-list POST; no model-supplied
+ * price, role, merchant or address enters a write. Exported for recording tests. */
+export async function addProductToAgentCart(deps: AgentDeps, input: unknown) {
+  const parsed = AgentCartInputSchema.safeParse(input)
+  if (!parsed.success) return cartFailure("invalid_input", "Elige un producto y una cantidad entera mayor que cero.")
+  if (isGuestSession(deps)) return GUEST_AUTH_REQUIRED_RESPONSE
+  if (deps.role !== "client") return cartFailure("buyer_required", "Solo las cuentas de comprador pueden agregar productos.")
+  const { productId, quantity } = parsed.data
+  let writeAttempted = false
+  try {
+    const { data: profile, error: profileError } = await deps.supabase.from("profiles")
+      .select("role").eq("id", deps.userId).maybeSingle()
+    if (profileError) return cartFailure("profile_unavailable", "No pudimos comprobar tu cuenta. Intenta de nuevo.")
+    if (profile?.role !== "client") return cartFailure("buyer_required", "Solo las cuentas de comprador pueden agregar productos.")
+    const { data: row, error: productError } = await deps.supabase.from("products")
+      .select("*").eq("id", productId).maybeSingle()
+    if (productError) return cartFailure("product_read_failed", "No pudimos consultar el producto. No se agregó al carrito.")
+    const product = row as ProductDbRow | null
+    if (!product || !product.active) return cartFailure("product_unavailable", "Este producto ya no está disponible.")
+    if (product.shopkeeper_id === deps.userId) return cartFailure("self_purchase", "No puedes comprar tus propios productos.")
+    if (!Number.isSafeInteger(product.price_cents) || product.price_cents <= 0 ||
+      !["COP", "USD"].includes(product.currency)) {
+      return cartFailure("invalid_price", "Este producto no tiene un precio válido para comprar.")
+    }
+    if (!Number.isSafeInteger(product.stock) || product.stock < quantity) {
+      return cartFailure("insufficient_stock", "No hay suficientes unidades. Elige una cantidad menor.")
+    }
+    let unitWei: string
+    try {
+      unitWei = productUnitPriceWeiStr(product.price_cents, product.currency, product.price_USDM ?? product.price_cusd ?? null)
+      if (BigInt(unitWei) <= BigInt(0)) return cartFailure("invalid_price", "No pudimos confirmar el precio de este producto.")
+    } catch {
+      return cartFailure("invalid_price", "No pudimos confirmar el precio de este producto.")
+    }
+    const { data: openCart, error: cartError } = await deps.supabase.from("carts")
+      .select("id").eq("user_id", deps.userId).eq("status", "open").maybeSingle()
+    if (cartError) return cartFailure("cart_read_failed", "No pudimos consultar tu carrito. No se agregó el producto.")
+    let cartId: string | undefined = openCart?.id
+    if (!cartId) {
+      const { data: created, error: createError } = await deps.supabase.from("carts")
+        .insert({ user_id: deps.userId, status: "open" }).select("id").single()
+      if (createError?.code === "23505") {
+        // A concurrent request may have opened the cart; re-read, never upsert
+        // against a guessed conflict target or create a second open cart.
+        const { data: raced, error: raceError } = await deps.supabase.from("carts")
+          .select("id").eq("user_id", deps.userId).eq("status", "open").maybeSingle()
+        if (raceError || !raced?.id) return cartFailure("cart_create_failed", "No pudimos abrir tu carrito.")
+        cartId = raced.id
+      } else if (createError || !created?.id) {
+        return cartFailure("cart_create_failed", "No pudimos abrir tu carrito.")
+      } else cartId = created.id
+    }
+    const { data: existing, error: itemError } = await deps.supabase.from("cart_items")
+      .select("id,quantity").eq("cart_id", cartId).eq("product_id", productId).maybeSingle()
+    if (itemError) return cartFailure("cart_item_read_failed", "No pudimos revisar las unidades de tu carrito. No se agregó el producto.")
+    const previousQuantity = existing ? existing.quantity : 0
+    if (!Number.isSafeInteger(previousQuantity) || previousQuantity < 0) {
+      return cartFailure("invalid_cart_quantity", "Revisa las cantidades de tu carrito antes de continuar.")
+    }
+    const nextQuantity = previousQuantity + quantity
+    if (nextQuantity > product.stock) {
+      return cartFailure("insufficient_stock", "Las unidades que ya tienes en el carrito más las solicitadas superan el stock.")
+    }
+    const writeItem = (priceColumn: "unit_price_USDM_wei" | "unit_price_cusd_wei") => {
+      const snapshot = {
+        quantity: nextQuantity, unit_price_cents: product.price_cents, currency: product.currency,
+        [priceColumn]: unitWei,
+      }
+      return existing?.id
+        ? deps.supabase.from("cart_items").update({ ...snapshot, updated_at: new Date().toISOString() })
+          .eq("id", existing.id).eq("cart_id", cartId).select("id,quantity").single()
+        : deps.supabase.from("cart_items").insert({
+          ...snapshot, cart_id: cartId, product_id: productId, shopkeeper_id: product.shopkeeper_id,
+        }).select("id,quantity").single()
+    }
+    writeAttempted = true
+    let result = await writeItem("unit_price_USDM_wei")
+    // Only a definite missing-column rejection permits a second write.
+    // Network/permission/constraint failures must not replay an increment.
+    if (missingCartPriceColumn(result.error)) result = await writeItem("unit_price_cusd_wei")
+    if (missingCartPriceColumn(result.error, "unit_price_cusd_wei")) {
+      return cartFailure("cart_price_schema_unavailable", "El carrito no pudo registrar el precio. No se agregó el producto; intenta más tarde.")
+    }
+    if (result.error) return cartFailure("cart_write_failed", "No pudimos confirmar que el producto se agregara. Revisa tu carrito antes de volver a agregarlo.", true)
+    if (!result.data?.id || result.data.quantity !== nextQuantity) {
+      return cartFailure("cart_write_unconfirmed", "No pudimos confirmar las unidades agregadas. Revisa tu carrito antes de continuar.", true)
+    }
+    return {
+      ok: true as const, cartId, productId, quantity: nextQuantity, addedQuantity: quantity,
+      summary: `${quantity} ${quantity === 1 ? "unidad agregada" : "unidades agregadas"}. Tienes ${nextQuantity} de este producto en el carrito.`,
+      nextStep: "view_cart" as const,
+    }
+  } catch {
+    return cartFailure("cart_unavailable", "No pudimos completar la consulta. Revisa tu carrito antes de volver a agregar el producto.", writeAttempted)
+  }
+}
+
 export function buildTools(deps: AgentDeps) {
   const log = makeLogger(deps)
   const isGuest = isGuestSession(deps)
+  let cartWriteFailed = false
+  let pendingCartWrites = 0
+  const cartResults = new Map<string, Promise<Awaited<ReturnType<typeof addProductToAgentCart>>>>()
 
   function safeMessage(raw?: string | null): string {
     const m = (raw ?? "").toLowerCase()
     if (!m) return "No pudimos completar la acción. Intenta de nuevo."
     if (m.includes("not-null") || m.includes("null value"))
-      return "No pudimos registrar el dato porque faltó un valor. Ya lo estamos corrigiendo del lado del sistema."
+      return "Falta información para completar la acción. Revisa los datos."
     if (m.includes("duplicate") || m.includes("unique"))
       return "Esa acción ya estaba registrada."
     if (m.includes("permission") || m.includes("rls") || m.includes("policy"))
@@ -488,30 +738,55 @@ export function buildTools(deps: AgentDeps) {
         await log({
           step: "decide",
           kind: "search_products",
-          payload: { query, maxPrice, category, brand, limit },
+          payload: { hasQuery: Boolean(query), limit },
         })
 
-        const cleanedToken = extractSearchToken(query)
+        const tokens = extractSearchTokens(query)
         const cleanedCategory = category ? extractSearchToken(category) : ""
         const cleanedBrand = brand ? extractSearchToken(brand) : ""
-        const hasFilters =
-          cleanedToken.length > 0 ||
-          typeof maxPrice === "number" ||
-          cleanedCategory.length > 0 ||
-          cleanedBrand.length > 0
+        const hasSpecificQueryText = typeof query === "string" && query.trim().length > 0
 
+        if (hasSpecificQueryText && tokens.length === 0 && !cleanedCategory && !cleanedBrand && maxPrice === null) {
+          await log({
+            step: "execute",
+            kind: "search_products",
+            payload: { hasQuery: true, vagueQuery: true, limit },
+            receipt: { count: 0 },
+            status: "ok",
+            message: null,
+          })
+          return sanitizeToolOutput({
+            ok: true,
+            items: [],
+            vagueQuery: true,
+            message:
+              "El mensaje no nombra un producto o categoría específica. Pregunta qué artículo busca o llama a listCategories para mostrar categorías disponibles sin agregar nada al carrito.",
+          })
+        }
+
+        const candidateLimit = tokens.length > 0 ? Math.min(Math.max(limit * 4, 24), 48) : limit
         let q = deps.supabase
-          .from("products")
+          .from("public_catalog")
           .select("*")
-          .eq("active", true)
           .gt("stock", 0)
           .order("rating", { ascending: false, nullsFirst: false })
-          .limit(limit)
+          .limit(candidateLimit)
 
-        if (cleanedToken.length > 0) {
-          q = q.or(
-            `title.ilike.%${cleanedToken}%,description.ilike.%${cleanedToken}%,category.ilike.%${cleanedToken}%,brand.ilike.%${cleanedToken}%`,
-          )
+        if (tokens.length > 0) {
+          const clauses = tokens
+            .slice(0, 5)
+            .map(escapePostgrestLike)
+            .filter(Boolean)
+            .flatMap((tok) => [
+              `title.ilike.%${tok}%`,
+              `description.ilike.%${tok}%`,
+              `category.ilike.%${tok}%`,
+              `brand.ilike.%${tok}%`,
+              `store_name.ilike.%${tok}%`,
+            ])
+          if (clauses.length > 0) {
+            q = q.or(clauses.join(","))
+          }
         }
         if (typeof maxPrice === "number") {
           q = q.lte("price_cents", Math.round(maxPrice * 100))
@@ -524,47 +799,38 @@ export function buildTools(deps: AgentDeps) {
         }
 
         const { data, error } = await q
-        const rows = (data ?? []) as ProductDbRow[]
-
-        // Automatic fallback to top active in-stock products if filtered query returned 0 rows or errored
-        if ((error || rows.length === 0) && hasFilters) {
-          const { data: fallbackData, error: fallbackErr } = await deps.supabase
-            .from("products")
-            .select("*")
-            .eq("active", true)
-            .gt("stock", 0)
-            .order("rating", { ascending: false, nullsFirst: false })
-            .limit(limit)
-
-          if (!fallbackErr && fallbackData && fallbackData.length > 0) {
-            const fallbackRows = fallbackData as ProductDbRow[]
-            const fallbackItems = fallbackRows.map(mapProductRow)
-            await log({
-              step: "execute",
-              kind: "search_products",
-              payload: { query, maxPrice, category, brand, limit, fallbackUsed: true },
-              receipt: { count: fallbackItems.length },
-              status: "ok",
-            })
-            return sanitizeToolOutput({
-              items: fallbackItems,
-              fallbackUsed: true,
-              note: "No encontramos coincidencias exactas; aquí tienes los productos destacados disponibles en la tienda.",
-            })
-          }
-        }
+        const rawRows = (data ?? []) as ProductDbRow[]
+        const rankedRows =
+          tokens.length > 0
+            ? rawRows
+                .map((row) => ({ row, score: scoreCatalogMatch(row, tokens) }))
+                .filter((entry) => entry.score > 0)
+                .sort((a, b) => b.score - a.score)
+                .slice(0, limit)
+                .map((entry) => entry.row)
+            : rawRows.slice(0, limit)
 
         await log({
           step: "execute",
           kind: "search_products",
-          payload: { query, maxPrice, category, brand, limit },
-          receipt: { count: rows.length },
+          payload: { hasQuery: Boolean(query), tokenCount: tokens.length, limit },
+          receipt: { count: rankedRows.length },
           status: error ? "failed" : "ok",
-          message: error?.message,
+          message: error ? "catalog_read_failed" : null,
         })
-        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
-        const items = rows.map(mapProductRow)
-        return sanitizeToolOutput({ items })
+        if (error) return sanitizeToolOutput({ ok: false, error: "catalog_read_failed", message: "No pudimos consultar el catálogo.", items: [] })
+        const items = rankedRows.map(mapProductRow)
+        if (tokens.length > 0 && items.length === 0) {
+          return sanitizeToolOutput({
+            ok: true,
+            items: [],
+            noMatch: true,
+            searchedQuery: query?.trim() ?? tokens.join(" "),
+            message:
+              "No se encontraron productos publicados que coincidan con esa búsqueda. No sustituyas por artículos de otra categoría ni llames a searchProducts con query:null como reemplazo.",
+          })
+        }
+        return sanitizeToolOutput({ ok: true, items })
       },
     }),
 
@@ -919,7 +1185,7 @@ export function buildTools(deps: AgentDeps) {
     }),
 
     getMyOffers: tool({
-      description: "List offers visible to the signed-in user.",
+      description: "Read historical offers visible to the signed-in user. Offers cannot be created or accepted.",
       inputSchema: z.object({
         status: z.enum(["pending", "accepted", "rejected", "expired", "settled", "any"]).default("any"),
         limit: z.number().int().min(1).max(20).default(10),
@@ -944,14 +1210,6 @@ export function buildTools(deps: AgentDeps) {
         }
         if (status !== "any") query = query.eq("status", status)
         const { data, error } = await query
-        await log({
-          step: "execute",
-          kind: "get_my_offers",
-          payload: { status, limit },
-          receipt: { count: data?.length ?? 0 },
-          status: error ? "failed" : "ok",
-          message: error?.message,
-        })
         if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
         const items = ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
           ...row,
@@ -963,223 +1221,30 @@ export function buildTools(deps: AgentDeps) {
 
     placeOffer: tool({
       description:
-        "Place an offer on a listing on behalf of the signed-in client. Pending until shopkeeper accepts.",
+        "Deprecated compatibility tool. Always refuses: buyer offers are disabled.",
       inputSchema: z.object({
         productId: z.string().uuid(),
         qty: z.number().int().min(1).max(100),
         amountUSDM: z.number().positive(),
       }),
-      execute: async ({ productId, qty, amountUSDM }) => {
-        if (isGuest) {
-          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
-        }
-        await log({
-          step: "decide",
-          kind: "place_offer",
-          resource: `product:${productId}`,
-          payload: { productId, qty, amountUSDM },
-        })
-        if (deps.role !== "client") {
-          await log({
-            step: "error",
-            kind: "place_offer",
-            resource: `product:${productId}`,
-            status: "failed",
-            message: "Role is not client.",
-          })
-          return sanitizeToolOutput({ error: "Only clients can place offers." })
-        }
-        const { data: prodData } = await deps.supabase
-          .from("products")
-          .select("*")
-          .eq("id", productId)
-          .single()
-        const prod = prodData as ProductDbRow | null
-        if (!prod || !prod.active) {
-          await log({
-            step: "error",
-            kind: "place_offer",
-            resource: `product:${productId}`,
-            status: "failed",
-            message: "Product not available.",
-          })
-          return sanitizeToolOutput({ error: "Product not available." })
-        }
-        if (prod.shopkeeper_id && prod.shopkeeper_id === deps.userId) {
-          return sanitizeToolOutput({ error: "You cannot offer on your own listing." })
-        }
-        if (prod.stock < qty) {
-          await log({
-            step: "error",
-            kind: "place_offer",
-            resource: `product:${productId}`,
-            status: "failed",
-            message: "Not enough stock.",
-          })
-          return sanitizeToolOutput({ error: "Not enough stock." })
-        }
-        const amountWei = USDMToWei(amountUSDM)
-        const rawPriceUSDM = prod.price_USDM ?? prod.price_cusd ?? null
-        const listUSDM = productUSDM(prod.price_cents, prod.currency, rawPriceUSDM)
-        const listWei = USDMToWei(listUSDM)
-        const floorWei = (listWei * BigInt(82)) / BigInt(100)
-        if (amountWei > listWei) {
-          await log({
-            step: "error",
-            kind: "place_offer",
-            resource: `product:${productId}`,
-            status: "failed",
-            message: "Offer above list price.",
-          })
-          return sanitizeToolOutput({
-            error: `Tu oferta no puede superar el precio de lista (${listUSDM.toFixed(2)} USDM).`,
-          })
-        }
-        if (amountWei < floorWei) {
-          await log({
-            step: "error",
-            kind: "place_offer",
-            resource: `product:${productId}`,
-            status: "failed",
-            message: "Offer below acceptable minimum.",
-          })
-          return sanitizeToolOutput({
-            error: `La oferta mínima para este producto es ${(listUSDM * 0.82).toFixed(2)} USDM (82% del precio de lista).`,
-          })
-        }
-        const { data, error } = await deps.supabase
-          .from("offers")
-          .insert({
-            product_id: productId,
-            client_id: deps.userId,
-            qty,
-            amount_USDM_wei: amountWei.toString(),
-            status: "pending",
-          })
-          .select("id,status")
-          .single()
-        if (error) {
-          await log({
-            step: "error",
-            kind: "place_offer",
-            resource: `product:${productId}`,
-            status: "failed",
-            message: error.message,
-          })
-          return sanitizeToolOutput({ error: safeMessage(error.message) })
-        }
-        await log({
-          step: "execute",
-          kind: "place_offer",
-          resource: `offer:${data.id}`,
-          payload: { productId, qty, amountUSDM },
-          receipt: { offerId: data.id, status: data.status },
-        })
-        return sanitizeToolOutput({
-          ok: true,
-          offerId: data.id,
-          status: data.status,
-          summary: `Offered ${amountUSDM} USDM for ${qty} × ${prod.title}.`,
-        })
-      },
+      execute: async () => ({
+        ok: false as const,
+        error: "offers_disabled" as const,
+        message: "Las ofertas están deshabilitadas. Puedes comprar al precio publicado por el vendedor.",
+      }),
     }),
 
     decideOffer: tool({
-      description: "Accept or reject an open offer on one of the shopkeeper's products.",
+      description: "Deprecated compatibility tool. Always refuses; historical offers remain unchanged.",
       inputSchema: z.object({
         offerId: z.string().uuid(),
         decision: z.enum(["accepted", "rejected"]),
       }),
-      execute: async ({ offerId, decision }) => {
-        await log({
-          step: "decide",
-          kind: "decide_offer",
-          resource: `offer:${offerId}`,
-          payload: { offerId, decision },
-        })
-        if (deps.role !== "shopkeeper" || isGuest) {
-          await log({
-            step: "error",
-            kind: "decide_offer",
-            resource: `offer:${offerId}`,
-            status: "failed",
-            message: "Role is not shopkeeper.",
-          })
-          return sanitizeToolOutput({ error: "Only shopkeepers can decide offers." })
-        }
-        const { data: o } = await deps.supabase
-          .from("offers")
-          .select("*, products!inner(shopkeeper_id)")
-          .eq("id", offerId)
-          .single()
-
-        interface OfferWithShopkeeper {
-          id: string
-          product_id: string
-          client_id: string
-          qty: number
-          amount_USDM_wei?: string | null
-          amount_cusd_wei?: string | null
-          products: { shopkeeper_id: string } | Array<{ shopkeeper_id: string }>
-        }
-        const typedOffer = (o ?? null) as OfferWithShopkeeper | null
-        const ownerId = Array.isArray(typedOffer?.products)
-          ? typedOffer?.products[0]?.shopkeeper_id
-          : typedOffer?.products?.shopkeeper_id
-        if (!typedOffer || ownerId !== deps.userId) {
-          await log({
-            step: "error",
-            kind: "decide_offer",
-            resource: `offer:${offerId}`,
-            status: "failed",
-            message: "Offer not found or not yours.",
-          })
-          return sanitizeToolOutput({ error: "Offer not found or not yours." })
-        }
-        const { error } = await deps.supabase
-          .from("offers")
-          .update({ status: decision, decided_at: new Date().toISOString() })
-          .eq("id", offerId)
-        if (error) {
-          await log({
-            step: "error",
-            kind: "decide_offer",
-            resource: `offer:${offerId}`,
-            status: "failed",
-            message: error.message,
-          })
-          return sanitizeToolOutput({ error: "Could not update offer." })
-        }
-        if (decision === "accepted") {
-          const offerWei = typedOffer.amount_USDM_wei ?? typedOffer.amount_cusd_wei ?? "0"
-          const { error: ierr } = await deps.supabase.from("orders").insert({
-            offer_id: typedOffer.id,
-            product_id: typedOffer.product_id,
-            client_id: typedOffer.client_id,
-            shopkeeper_id: deps.userId,
-            qty: typedOffer.qty,
-            amount_USDM_wei: offerWei,
-            status: "pending",
-          })
-          if (ierr && (ierr as { code?: string }).code !== "23505") {
-            await log({
-              step: "error",
-              kind: "decide_offer",
-              resource: `offer:${offerId}`,
-              status: "failed",
-              message: "Order creation failed.",
-            })
-            return sanitizeToolOutput({ error: "Offer accepted but order could not be created." })
-          }
-        }
-        await log({
-          step: "execute",
-          kind: "decide_offer",
-          resource: `offer:${offerId}`,
-          receipt: { offerId, decision },
-        })
-        return sanitizeToolOutput({ ok: true, offerId, status: decision })
-      },
+      execute: async () => ({
+        ok: false as const,
+        error: "offers_disabled" as const,
+        message: "Las ofertas están deshabilitadas. El historial y los pedidos existentes se conservan.",
+      }),
     }),
 
     openDispute: tool({
@@ -1371,72 +1436,25 @@ export function buildTools(deps: AgentDeps) {
 
     addToCart: tool({
       description:
-        "Add a product to the signed-in client's persistent cart at its final price (no negotiation). Snapshots the price and validates stock. Use this for direct purchases.",
-      inputSchema: z.object({
-        productId: z.string().uuid(),
-        quantity: z.number().int().min(1).max(100000).default(1),
-      }),
-      execute: async ({ productId, quantity }) => {
-        if (isGuest) {
-          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
-        }
-        if (deps.role !== "client") {
-          await log({ step: "error", kind: "add_to_cart", resource: `product:${productId}`, status: "failed", message: "Role is not client." })
-          return sanitizeToolOutput({ error: "Solo los clientes pueden comprar." })
-        }
-        const { data: prodData, error: pErr } = await deps.supabase
-          .from("products")
-          .select("*")
-          .eq("id", productId)
-          .maybeSingle()
-        if (pErr) return sanitizeToolOutput({ error: safeMessage(pErr.message) })
-        const prod = prodData as ProductDbRow | null
-        if (!prod || !prod.active) return sanitizeToolOutput({ error: "Este producto no está disponible." })
-        if (prod.stock < quantity) return sanitizeToolOutput({ error: "No hay suficiente stock." })
-
-        let cartId: string | null = null
-        const { data: openCart } = await deps.supabase
-          .from("carts").select("id").eq("user_id", deps.userId).eq("status", "open").maybeSingle()
-        if (openCart?.id) cartId = openCart.id
-        else {
-          const { data: created, error: cErr } = await deps.supabase
-            .from("carts").insert({ user_id: deps.userId, status: "open" }).select("id").single()
-          if (cErr) return sanitizeToolOutput({ error: safeMessage(cErr.message) })
-          cartId = created.id
-        }
-
-        const rawPriceUSDM = prod.price_USDM ?? prod.price_cusd ?? null
-        const unitWei = productUnitPriceWeiStr(
-          prod.price_cents,
-          prod.currency,
-          rawPriceUSDM,
-        )
-        if (unitWei === "0") {
-          return sanitizeToolOutput({ error: "Este producto no tiene un precio de liquidación válido." })
-        }
-        const { data: existing } = await deps.supabase
-          .from("cart_items").select("id,quantity").eq("cart_id", cartId).eq("product_id", productId).maybeSingle()
-
-        if (existing?.id) {
-          const nextQty = Math.min(existing.quantity + quantity, prod.stock)
-          const { error } = await deps.supabase
-            .from("cart_items").update({
-              quantity: nextQty,
-              unit_price_USDM_wei: unitWei,
-              updated_at: new Date().toISOString(),
-            }).eq("id", existing.id)
-          if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
-          await log({ step: "execute", kind: "add_to_cart", resource: `product:${productId}`, receipt: { cartId, quantity: nextQty } })
-          return sanitizeToolOutput({ ok: true, cartId, productId, quantity: nextQty, summary: `Actualizado: ${nextQty} × ${prod.title} en tu carrito.` })
-        }
-
-        const { error } = await deps.supabase.from("cart_items").insert({
-          cart_id: cartId, product_id: productId, shopkeeper_id: prod.shopkeeper_id,
-          quantity, unit_price_cents: prod.price_cents, currency: prod.currency, unit_price_USDM_wei: unitWei,
+        "Add the explicitly chosen merchant's product and explicit quantity. Resolve ambiguous same-title listings before calling. No address needed. Verify ok before continuing; on failure review cart, never blindly retry.",
+      inputSchema: AgentCartInputSchema,
+      execute: async (input) => {
+        const key = JSON.stringify(input)
+        const prior = cartResults.get(key)
+        if (prior) return prior
+        pendingCartWrites += 1
+        const pending = addProductToAgentCart(deps, input)
+        cartResults.set(key, pending)
+        const result = await pending
+        pendingCartWrites -= 1
+        cartWriteFailed ||= !result.ok
+        await log({
+          step: result.ok ? "execute" : "error", kind: "add_to_cart",
+          status: result.ok ? "ok" : "failed",
+          receipt: result.ok ? { productId: result.productId, quantity: result.quantity } : null,
+          message: result.ok ? null : "error" in result ? result.error : "auth_required",
         })
-        if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
-        await log({ step: "execute", kind: "add_to_cart", resource: `product:${productId}`, receipt: { cartId, quantity } })
-        return sanitizeToolOutput({ ok: true, cartId, productId, quantity, summary: `Agregado: ${quantity} × ${prod.title} a tu carrito.` })
+        return sanitizeToolOutput(result)
       },
     }),
 
@@ -1446,23 +1464,20 @@ export function buildTools(deps: AgentDeps) {
       execute: async () => {
         if (isGuest) {
           return sanitizeToolOutput({
-            items: [],
-            total_USDM: 0,
-            count: 0,
-            requiresAuth: true,
-            message: "Inicia sesión para confirmar tu pedido o agregar productos a tu carrito.",
-            summary: "Tu carrito está vacío. Inicia sesión para agregar productos.",
+            ...GUEST_AUTH_REQUIRED_RESPONSE,
+            summary: "Inicia sesión para consultar tu carrito.",
           })
         }
         if (deps.role !== "client") return sanitizeToolOutput({ error: "Solo los clientes tienen carrito.", items: [] })
-        const { data: cart } = await deps.supabase
+        const { data: cart, error: cartError } = await deps.supabase
           .from("carts").select("id").eq("user_id", deps.userId).eq("status", "open").maybeSingle()
+        if (cartError) return cartFailure("cart_read_failed", "No pudimos consultar tu carrito. No podemos confirmar si está vacío.")
         if (!cart?.id) return sanitizeToolOutput({ items: [], total_USDM: 0, summary: "Tu carrito está vacío." })
         const { data, error } = await deps.supabase
           .from("cart_items")
-          .select("*, products(*)")
+          .select("*, products(title)")
           .eq("cart_id", cart.id)
-        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
+        if (error) return cartFailure("cart_read_failed", "No pudimos consultar las unidades de tu carrito.")
         interface CartItemRow {
           id: string
           product_id: string
@@ -1492,8 +1507,18 @@ export function buildTools(deps: AgentDeps) {
           BigInt(0),
         )
         await log({ step: "execute", kind: "view_cart", receipt: { count: items.length } })
-        return sanitizeToolOutput({ items, total_USDM: Number(USDMWeiToHuman(totalWei)), count: items.length })
+        return sanitizeToolOutput({ ok: true, items, total_USDM: USDMWeiToHuman(totalWei), total_USDM_wei: totalWei.toString(), count: items.length })
       },
+    }),
+
+    reviewDeliveryAddress: tool({
+      description: "Review only the structure of delivery details already supplied after cart confirmation. Ask only for missing components. No geocoding, storage, address echo, or delivery guarantee.",
+      inputSchema: z.object({
+        addressLine: z.string().max(500),
+        municipality: z.string().max(100).nullable(),
+        roadType: z.enum(ROAD_TYPES).nullable(),
+      }),
+      execute: async (input) => reviewDeliveryStructure(input),
     }),
 
     checkoutCart: tool({
@@ -1501,34 +1526,51 @@ export function buildTools(deps: AgentDeps) {
         "Turn the client's cart into a preinscribed order per shopkeeper, reserving stock atomically. No payment happens yet: the order awaits the buyer's authorization. Requires a delivery address.",
       inputSchema: z.object({
         shippingAddress: z.string().min(4).max(500).describe("Physical delivery address."),
+        municipality: z.string().max(100).optional().describe("City/municipality explicitly supplied by the buyer. Never infer it from their store or wallet."),
+        roadType: z.enum(ROAD_TYPES).optional(),
       }),
-      execute: async ({ shippingAddress }) => {
+      execute: async ({ shippingAddress, municipality, roadType }) => {
         if (isGuest) {
           return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
         }
         if (deps.role !== "client") return sanitizeToolOutput({ error: "Solo los clientes pueden comprar." })
+        if (cartWriteFailed || pendingCartWrites > 0) return cartFailure("cart_needs_review", "Primero revisa tu carrito: no se confirmó el producto solicitado. No se creó una orden.")
+        const structure = reviewDeliveryStructure({ addressLine: shippingAddress, municipality, roadType })
+        if (!structure.readyForReview) return { ok: false, error: "delivery_details_incomplete", ...structure }
         await log({ step: "decide", kind: "checkout_cart", payload: { hasAddress: Boolean(shippingAddress) } })
-        const { data, error } = await deps.supabase.rpc("checkout_cart", { p_shipping_address: shippingAddress })
+        let data: unknown
+        let error: { message: string } | null
+        try {
+          const result = await deps.supabase.rpc("checkout_cart", { p_shipping_address: shippingAddress })
+          data = result.data
+          error = result.error
+        } catch {
+          await log({ step: "error", kind: "checkout_cart", status: "failed", message: "checkout_unavailable" })
+          return cartFailure("checkout_unavailable", "No pudimos confirmar la creación del pedido. Revisa tus pedidos antes de volver a intentarlo.", true)
+        }
         if (error) {
           const m = error.message.toLowerCase()
-          await log({ step: "error", kind: "checkout_cart", status: "failed", message: error.message })
+          await log({ step: "error", kind: "checkout_cart", status: "failed", message: "checkout_failed" })
           if (m.includes("empty_cart")) return sanitizeToolOutput({ error: "Tu carrito está vacío." })
           if (m.includes("insufficient_stock")) return sanitizeToolOutput({ error: "Un producto se quedó sin stock. Revisa tu carrito." })
           return sanitizeToolOutput({ error: "No pudimos crear tu orden. Intenta de nuevo." })
         }
-        const orders = (data ?? []) as Array<{
+        const orders = (Array.isArray(data) ? data : []) as Array<{
           order_id: string
           purchase_ref: string
           total_USDM_wei?: string | null
           total_cusd_wei?: string | null
         }>
+        if (orders.length === 0 || orders.some((order) => !z.string().uuid().safeParse(order.order_id).success || typeof order.purchase_ref !== "string")) {
+          return cartFailure("checkout_unconfirmed", "No se confirmó la creación de una orden. Revisa tus pedidos antes de continuar.", true)
+        }
         await log({ step: "execute", kind: "checkout_cart", receipt: { orders: orders.length } })
         return sanitizeToolOutput({
           ok: true,
           orders: orders.map((o) => ({
             orderId: o.order_id,
             purchaseRef: o.purchase_ref,
-            total_USDM: Number(USDMWeiToHuman(BigInt(o.total_USDM_wei ?? o.total_cusd_wei ?? "0"))),
+            total_USDM: USDMWeiToHuman(BigInt(o.total_USDM_wei ?? o.total_cusd_wei ?? "0")),
           })),
           summary: orders.length === 1
             ? `Orden ${orders[0].purchase_ref} creada. Falta autorizar el pago.`
@@ -1600,7 +1642,83 @@ export function buildTools(deps: AgentDeps) {
         if (error) return sanitizeToolOutput({ error: safeMessage(error.message) })
         await deps.supabase.from("order_events").insert({ order_id: orderId, actor_id: deps.userId, event_type: "created", payload: { status: "authorized" } })
         await log({ step: "execute", kind: "authorize_order", resource: `order:${orderId}`, receipt: { status: "pending" } })
-        return sanitizeToolOutput({ ok: true, orderId, status: "pending", summary: "Pago autorizado. La orden queda pendiente de firma y liquidación." })
+        return sanitizeToolOutput({
+          ok: true,
+          orderId,
+          status: "pending",
+          x402Endpoint: `/api/x402/settle?orderId=${orderId}`,
+          manualCheckoutUrl: `/dashboard?pay=${orderId}`,
+          minipayAddCashUrl: "https://link.minipay.xyz/add_cash?tokens=USDM,USDT,USDC",
+          summary:
+            "Pago autorizado. Puedes completar el depósito inmediato con el Agente x402 / MiniPay o abrir el checkout manual (incluyendo recarga por PSE).",
+        })
+      },
+    }),
+
+    prepareX402Checkout: tool({
+      description:
+        "Prepare real HTTP x402 payment checkout for an unpaid client order, returning both the autonomous Agent x402 endpoint (/api/x402/settle) and manual/PSE checkout alternatives.",
+      inputSchema: z.object({
+        orderId: z.string().uuid(),
+        mode: z.enum(["agent_x402", "manual_checkout"]).default("agent_x402"),
+      }),
+      execute: async ({ orderId, mode }) => {
+        if (isGuest) {
+          return sanitizeToolOutput(GUEST_AUTH_REQUIRED_RESPONSE)
+        }
+        if (deps.role !== "client") {
+          return sanitizeToolOutput({ ok: false, error: "Solo el comprador puede iniciar el checkout x402." })
+        }
+        const { data: orderData } = await deps.supabase
+          .from("orders")
+          .select("id, client_id, status, purchase_ref, escrow_address, amount_USDM_wei, total_USDM_wei")
+          .eq("id", orderId)
+          .maybeSingle()
+
+        const order = orderData as {
+          id: string
+          client_id: string
+          status: string
+          purchase_ref?: string | null
+          escrow_address?: string | null
+          total_USDM_wei?: string | null
+          amount_USDM_wei?: string | null
+        } | null
+
+        if (!order || order.client_id !== deps.userId) {
+          return sanitizeToolOutput({ ok: false, error: "No encontramos esa orden." })
+        }
+
+        const totalWei = BigInt(
+          String(order.total_USDM_wei ?? order.amount_USDM_wei ?? "0").split(".")[0] || "0",
+        )
+        const alreadyPaid = ["escrowed", "settled", "confirmed"].includes(order.status)
+
+        await log({
+          step: "execute",
+          kind: "prepare_x402_checkout",
+          resource: `order:${orderId}`,
+          receipt: { mode, status: order.status, alreadyPaid },
+        })
+
+        return sanitizeToolOutput({
+          ok: true,
+          orderId: order.id,
+          purchaseRef: order.purchase_ref ?? null,
+          mode,
+          status: order.status,
+          alreadyPaid,
+          escrowAddress: order.escrow_address ?? null,
+          amountWei: totalWei.toString(),
+          amountUSDM: USDMWeiToHuman(totalWei),
+          amountCOPm: formatCopm(totalWei),
+          x402Endpoint: `/api/x402/settle?orderId=${order.id}`,
+          manualCheckoutUrl: `/dashboard?pay=${order.id}`,
+          minipayAddCashUrl: "https://link.minipay.xyz/add_cash?tokens=USDM,USDT,USDC",
+          summary: alreadyPaid
+            ? `La orden ${order.purchase_ref ?? ""} ya está respaldada en garantía.`
+            : `Listo para liquidar ${USDMWeiToHuman(totalWei)} USDm (${formatCopm(totalWei)}) vía x402 en Celo/MiniPay o mediante checkout manual.`,
+        })
       },
     }),
 
@@ -1685,12 +1803,23 @@ export function buildTools(deps: AgentDeps) {
         const analyses = products.map((p) => {
           const rawPriceUSDM = p.price_USDM ?? p.price_cusd ?? null
           const sellingPriceUSDM = productUSDM(p.price_cents, p.currency, rawPriceUSDM)
-          const costUSDM = p.cost_cents
-            ? productUSDM(p.cost_cents, p.currency)
-            : Number((sellingPriceUSDM * (1 - (targetMarginPct ?? 35) / 100)).toFixed(2))
+          if (p.cost_cents == null || !Number.isFinite(p.cost_cents) || p.cost_cents < 0 || sellingPriceUSDM <= 0) {
+            return {
+              id: p.id,
+              title: p.title,
+              costUSDM: null,
+              sellingPriceUSDM,
+              grossProfit: null,
+              grossMarginPct: null,
+              isHealthy: null,
+              suggestedPriceUSDM: null,
+              explanation: "Margen no disponible: falta un costo registrado o un precio válido. No se estiman costos ni precios.",
+            }
+          }
+          const costUSDM = productUSDM(p.cost_cents, p.currency)
           const margin = calculateProductMargin({
-            costUSDM: Math.max(0.01, costUSDM),
-            sellingPriceUSDM: Math.max(0.01, sellingPriceUSDM),
+            costUSDM,
+            sellingPriceUSDM,
             targetMarginPct: targetMarginPct ?? 35,
           })
           return {
@@ -1704,7 +1833,7 @@ export function buildTools(deps: AgentDeps) {
         return sanitizeToolOutput({
           ok: true,
           products: analyses,
-          summary: `Análisis de margen para ${analyses.length} producto(s) completado con objetivo del ${targetMarginPct ?? 35}%.`,
+          summary: `Análisis de ${analyses.length} producto(s). Los márgenes sin costos registrados no están disponibles; el objetivo del ${targetMarginPct ?? 35}% no es una proyección de ventas.`,
         })
       },
     }),
@@ -1766,38 +1895,9 @@ export function buildTools(deps: AgentDeps) {
 
     getPricingBandAdvice: tool({
       description:
-        "Senior BI Tool: Formulate compliant price adjustment and discount advice strictly adhering to the 82%–100% negotiation band floor on Celo USDm.",
+        "Deprecated compatibility tool. Pricing recommendations and projected sales lift are unavailable.",
       inputSchema: GetPricingBandAdviceInputSchema,
-      execute: async ({ productId, currentPriceUSDM, competitorAvgUSDM }) => {
-        await log({ step: "decide", kind: "get_pricing_band_advice", payload: { productId, currentPriceUSDM, competitorAvgUSDM } })
-        let price = currentPriceUSDM
-        let title = "Producto"
-        if (!price) {
-          const { data: prodData } = await deps.supabase
-            .from("products")
-            .select("*")
-            .eq("id", productId)
-            .single()
-          const prod = prodData as ProductDbRow | null
-          if (!prod) return sanitizeToolOutput({ error: "Producto no encontrado." })
-          const rawPriceUSDM = prod.price_USDM ?? prod.price_cusd ?? null
-          price = productUSDM(prod.price_cents, prod.currency, rawPriceUSDM)
-          title = prod.title
-        }
-
-        const advice = calculatePricingBandAdvice({
-          currentPriceUSDM: price,
-          competitorAvgUSDM,
-        })
-        await log({ step: "execute", kind: "get_pricing_band_advice", receipt: advice })
-        return sanitizeToolOutput({
-          ok: true,
-          productId,
-          title,
-          ...advice,
-          summary: `Banda 82%-100%: Precio lista ${advice.ceiling100} USDm, piso inviolable ${advice.floor82} USDm. Precio sugerido ${advice.optimalPrice} USDm con lift proyectado de ${advice.expectedLiftPct}%.`,
-        })
-      },
+      execute: async (input) => sanitizeToolOutput(calculatePricingBandAdvice(input)),
     }),
 
     getSettlementConversionMetrics: tool({

@@ -152,7 +152,7 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
   if (loading && !snap) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        <Loader2 className="mr-2 h-3 w-3 animate-spin" /> Loading state…
+        <Loader2 className="mr-2 h-3 w-3 animate-spin" /> Cargando estado…
       </div>
     )
   }
@@ -161,16 +161,19 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
         <ShieldCheck className="h-4 w-4 text-muted-foreground" />
         <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-          State unavailable
+          Estado no disponible
         </div>
         <div className="text-xs text-muted-foreground">
-          {error ?? "Sign in to see your live state."}
+          {error ?? "Inicia sesión para ver tu actividad en vivo."}
         </div>
       </div>
     )
   }
 
   const isShop = snap.role === "shopkeeper"
+  const activeOrders = snap.orders.filter(
+    (o) => !["cancelled", "failed"].includes(o.status),
+  ).length
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
@@ -178,12 +181,12 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-3.5 w-3.5 text-accent" />
           <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-            Identity
+            Identidad
           </div>
         </div>
         <div className="text-right">
           <div className="font-mono text-[10px] uppercase tracking-widest text-foreground">
-            {snap.isGuest ? "guest · client" : snap.role}
+            {snap.isGuest ? "visitante · comprador" : isShop ? "comercio" : "comprador"}
           </div>
           <div className="font-mono text-[10px] text-muted-foreground">
             {snap.isGuest ? (
@@ -193,7 +196,7 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
             ) : snap.primaryAddress ? (
               shortAddress(snap.primaryAddress)
             ) : (
-              "no wallet"
+              "sin billetera"
             )}
           </div>
         </div>
@@ -201,40 +204,20 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
 
       <div className="grid grid-cols-2 gap-3">
         <Stat
-          label="Reputation"
+          label="Reputación"
           value={String(snap.reputation.score ?? 0)}
-          sub={`${snap.reputation.events ?? 0} events`}
+          sub={`${snap.reputation.events ?? 0} ${snap.reputation.events === 1 ? "evento" : "eventos"}`}
         />
         <Stat
-          label={isShop ? "Open offers" : "Pending offers"}
-          value={String(
-            snap.offers.filter((o) => o.status === "pending").length,
-          )}
-          sub={`${snap.offers.length} total`}
+          label="Pedidos"
+          value={String(activeOrders)}
+          sub={`${snap.orders.length} ${snap.orders.length === 1 ? "reciente" : "recientes"}`}
         />
       </div>
 
-      <Section icon={ScrollText} label={isShop ? "Offers on your shop" : "Your offers"}>
-        {snap.offers.length === 0 && (
-          <div className="px-3 py-3 text-xs text-muted-foreground">No offers.</div>
-        )}
-        {snap.offers.map((o) => {
-          const offerWei = o.amount_USDM_wei ?? o.amount_cusd_wei ?? "0"
-          const title = pickTitle(o.products) || `Oferta #${o.id.slice(0, 6).toUpperCase()}`
-          return (
-            <Row
-              key={o.id}
-              primary={title}
-              secondary={`${o.qty} × · ${USDMWeiToHuman(offerWei)} ${SETTLEMENT_SYMBOL}`}
-              badge={o.status}
-            />
-          )
-        })}
-      </Section>
-
-      <Section icon={Coins} label="Orders">
+      <Section icon={Coins} label="Pedidos">
         {snap.orders.length === 0 && (
-          <div className="px-3 py-3 text-xs text-muted-foreground">No orders yet.</div>
+          <div className="px-3 py-3 text-xs text-muted-foreground">Aún no tienes pedidos.</div>
         )}
         {snap.orders.map((o) => {
           const activeTx = o.deposit_tx_hash ?? o.tx_hash ?? o.release_tx_hash
@@ -290,19 +273,45 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
         })}
       </Section>
 
-      <Section icon={Boxes} label={isShop ? "Inventory" : "Top listings"}>
+      <Section icon={Boxes} label={isShop ? "Mi inventario" : "Catálogo destacado"}>
         {snap.products.length === 0 && (
-          <div className="px-3 py-3 text-xs text-muted-foreground">Nothing here.</div>
+          <div className="px-3 py-3 text-xs text-muted-foreground">Sin productos aún.</div>
         )}
         {snap.products.map((p) => (
           <Row
             key={p.id}
             primary={p.title}
-            secondary={`${formatPrice(p.price_cents, p.currency ?? "USD")} · stock ${p.stock}${p.category ? ` · ${p.category}` : ""}`}
-            badge={p.active ? "live" : "off"}
+            secondary={`${formatPrice(p.price_cents, p.currency ?? "COP")} · stock ${p.stock}${p.category ? ` · ${p.category}` : ""}`}
+            badge={p.active ? "activo" : "pausa"}
           />
         ))}
       </Section>
+
+      {snap.offers.length > 0 && (
+        <details className="rounded-lg border border-border/50 bg-card/30">
+          <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground hover:text-foreground">
+            <span className="inline-flex items-center gap-2">
+              <ScrollText className="h-3 w-3" />
+              Historial previo ({snap.offers.length})
+            </span>
+            <span>solo lectura</span>
+          </summary>
+          <div className="divide-y divide-border/40 border-t border-border/40">
+            {snap.offers.map((o) => {
+              const offerWei = o.amount_USDM_wei ?? o.amount_cusd_wei ?? "0"
+              const title = pickTitle(o.products) || `Oferta #${o.id.slice(0, 6).toUpperCase()}`
+              return (
+                <Row
+                  key={o.id}
+                  primary={title}
+                  secondary={`${o.qty} × · ${USDMWeiToHuman(offerWei)} ${SETTLEMENT_SYMBOL}`}
+                  badge={o.status}
+                />
+              )
+            })}
+          </div>
+        </details>
+      )}
     </div>
   )
 }

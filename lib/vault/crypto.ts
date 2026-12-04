@@ -36,7 +36,7 @@ export interface AuthorizeVaultAccessResult {
  * Reads LANARK_VAULT_ENCRYPTION_KEY from environment or returns a fallback for test/dev.
  */
 export function getVaultMasterKey(): Buffer {
-  const envKey = process.env.LANARK_VAULT_ENCRYPTION_KEY
+  const envKey = process.env.LANARK_VAULT_ENCRYPTION_KEY?.trim()
   if (envKey) {
     if (envKey.length === 64 && /^[0-9a-fA-F]{64}$/.test(envKey)) {
       return Buffer.from(envKey, "hex")
@@ -44,9 +44,20 @@ export function getVaultMasterKey(): Buffer {
     if (Buffer.byteLength(envKey, "utf8") === 32) {
       return Buffer.from(envKey, "utf8")
     }
+    throw new Error(
+      "[vault/crypto] LANARK_VAULT_ENCRYPTION_KEY must be 64 hex chars or 32 UTF-8 bytes",
+    )
   }
 
-  // Deterministic 32-byte fallback key for local dev and tests when env is unset
+  // Fail closed in live production runtime — never silently encrypt PII with a public fallback key.
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.NEXT_PHASE !== "phase-production-build"
+  ) {
+    throw new Error("[vault/crypto] LANARK_VAULT_ENCRYPTION_KEY is required in production")
+  }
+
+  // Deterministic 32-byte fallback key for local dev and unit tests when env is unset
   return Buffer.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "hex")
 }
 

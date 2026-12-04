@@ -1,5 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server"
 import { createServerClient } from "@supabase/ssr"
+import {
+  buildSecurityHeaders,
+  detectDowngradedHttp,
+  extractClientIp,
+} from "@/lib/security/http-hardening.mjs"
 
 // First-layer rate limiting for sensitive endpoints (SEC-04). In-memory and
 // per-instance: it caps abuse cheaply at the edge but is not a distributed
@@ -9,16 +14,31 @@ const WINDOW_MS = 60_000
 const LIMITS: Record<string, number> = {
   "/api/auth": 12,
   "/api/pef": 30,
+  "/api/payments": 20,
+  "/api/catalog-import": 20,
+  "/api/store/upload": 15,
 }
 const hits = new Map<string, { count: number; reset: number }>()
+const IS_PROD = process.env.NODE_ENV === "production"
+const SECURITY_HEADERS = buildSecurityHeaders({ isProduction: IS_PROD })
+
+function applySecurityHeaders(res: NextResponse): NextResponse {
+  for (const { key, value } of SECURITY_HEADERS) {
+    res.headers.set(key, value)
+  }
+  return res
+}
 
 function skipsSessionRefresh(pathname: string): boolean {
-  return pathname.startsWith("/api/") || pathname.startsWith("/monitoring")
+  return pathname.startsWith("/api/")
 }
 
 function rateLimitBucket(pathname: string): string | null {
   if (pathname.startsWith("/api/auth")) return "/api/auth"
   if (pathname.startsWith("/api/pef")) return "/api/pef"
+  if (pathname.startsWith("/api/payments")) return "/api/payments"
+  if (pathname.startsWith("/api/catalog-import")) return "/api/catalog-import"
+  if (pathname.startsWith("/api/store/upload")) return "/api/store/upload"
   return null
 }
 
@@ -26,10 +46,7 @@ function rateLimited(request: NextRequest): NextResponse | null {
   const bucket = rateLimitBucket(request.nextUrl.pathname)
   if (!bucket) return null
 
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip") ||
-    "anon"
+  const ip = extractClientIp(request.headers)
   const key = `${bucket}:${ip}`
   const limit = LIMITS[bucket]
   const now = Date.now()
@@ -42,12 +59,14 @@ function rateLimited(request: NextRequest): NextResponse | null {
 
   rec.count += 1
   if (rec.count > limit) {
-    return NextResponse.json(
-      { ok: false, error: "Too many requests" },
-      {
-        status: 429,
-        headers: { "Retry-After": String(Math.ceil((rec.reset - now) / 1000)) },
-      },
+    return applySecurityHeaders(
+      NextResponse.json(
+        { ok: false, error: "Too many requests" },
+        {
+          status: 429,
+          headers: { "Retry-After": String(Math.ceil((rec.reset - now) / 1000)) },
+        },
+      ),
     )
   }
   return null
@@ -57,15 +76,22 @@ function rateLimited(request: NextRequest): NextResponse | null {
 // `middleware` convention). Keep this file dead-simple at the top level so
 // Turbopack's static analysis can detect the export across HMR cycles.
 export async function proxy(request: NextRequest) {
+  // Cloudflare anti-SSL-stripping: redirect downgraded HTTP requests to canonical HTTPS.
+  if (IS_PROD && detectDowngradedHttp(request.headers, request.nextUrl.protocol, request.nextUrl.hostname)) {
+    const httpsUrl = request.nextUrl.clone()
+    httpsUrl.protocol = "https:"
+    httpsUrl.port = ""
+    return applySecurityHeaders(NextResponse.redirect(httpsUrl, 308))
+  }
+
   // SEC-04: throttle sensitive endpoints before any heavier work.
   const limited = rateLimited(request)
   if (limited) return limited
 
   // API route handlers call supabase.auth.getUser() themselves; refreshing the
-  // session here too doubled the auth roundtrip (and Fluid CPU) on every API
-  // call, including the AgentPulse poll. Page navigations still refresh it.
+  // session here too doubled the auth roundtrip (and compute) on every API call.
   if (skipsSessionRefresh(request.nextUrl.pathname)) {
-    return NextResponse.next({ request })
+    return applySecurityHeaders(NextResponse.next({ request }))
   }
 
   let response = NextResponse.next({ request })
@@ -103,13 +129,11 @@ export async function proxy(request: NextRequest) {
   } catch {
     // Degrade gracefully as unauthenticated guest when auth service is unreachable.
   }
-  return response
+  return applySecurityHeaders(response)
 }
 
 export const config = {
   matcher: [
-    // `monitoring` is the Sentry tunnel route: keep telemetry ingest out of
-    // the proxy so replay/trace chunks don't each trigger a session refresh.
-    "/((?!_next/static|_next/image|monitoring|favicon.ico|icon.svg|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|icon.svg|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 }

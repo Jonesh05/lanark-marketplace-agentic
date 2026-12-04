@@ -1,28 +1,27 @@
 import type { Metadata, Viewport } from "next"
 import { Analytics } from "@vercel/analytics/next"
+import { GeistMono } from "geist/font/mono"
+import { GeistSans } from "geist/font/sans"
 import { Toaster } from "sonner"
 
 import { ThemeProvider } from "@/components/providers/theme-provider"
 import { FavoritesProvider } from "@/components/favorites/favorites-provider"
 import { PwaInstallBanner } from "@/components/pwa-install-banner"
 import { MobileBottomNav } from "@/components/mobile-bottom-nav"
+// Brand typefaces, all bundled from local package files (no network at build or runtime).
+// - Geist Sans / Geist Mono: `geist` (next/font/local). Their `.variable` classes on <html>
+//   define --font-geist-sans / --font-geist-mono.
+// - Instrument Serif 400 normal + italic (latin + latin-ext, split by unicode-range):
+//   @fontsource CSS, which declares @font-face for the family "Instrument Serif".
+// app/globals.css maps these onto the font-sans / font-mono / font-serif tokens.
+import "@fontsource/instrument-serif/400.css"
+import "@fontsource/instrument-serif/400-italic.css"
 import "./globals.css"
-
-// Safe local/system font fallback configuration to guarantee offline sandbox build resilience
-const geistSans = {
-  variable: "font-sans",
-}
-const geistMono = {
-  variable: "font-mono",
-}
-const instrumentSerif = {
-  variable: "font-serif",
-}
 
 export const metadata: Metadata = {
   title: "LANARK — Marketplace & Comercio Directo",
   description:
-    "Descubre comercios verificados, compra o negocia precios en tiempo real y recibe tu pedido con pago protegido.",
+    "Explora productos de comercios independientes, compara precios publicados y organiza tus compras con el asistente de LANARK.",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
@@ -52,9 +51,9 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html
-      lang="en"
+      lang="es-CO"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} bg-background dark`}
+      className={`${GeistSans.variable} ${GeistMono.variable} bg-background dark`}
     >
       <body className="pb-20 font-sans antialiased md:pb-0">
         <ThemeProvider

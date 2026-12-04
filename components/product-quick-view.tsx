@@ -3,7 +3,7 @@
 import Link from "next/link"
 import Image from "next/image"
 import type { Product } from "@/lib/types"
-import { formatPrice } from "@/lib/format"
+import { formatLocalCatalogPrice, LOCAL_DISPLAY_CURRENCY } from "@/lib/catalog-price"
 import AddToListButton from "@/components/ui/add-to-list"
 import {
   Dialog,
@@ -20,7 +20,6 @@ import {
  */
 export default function ProductQuickView({ product }: { product: Product }) {
   const imageSrc = product.image_url ?? product.thumbnail_url ?? null
-  const cop = product.price_cop
   const isSoldOut = product.stock <= 0
 
   return (
@@ -77,17 +76,20 @@ export default function ProductQuickView({ product }: { product: Product }) {
               </p>
             )}
             <div className="mt-auto flex flex-col gap-0.5">
-              <span className="font-mono text-lg font-semibold tabular-nums">
-                {formatPrice(product.price_cents, product.currency)}
-              </span>
-              {typeof cop === "number" && cop > 0 && (
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  ≈ COP {cop.toLocaleString("es-CO")}
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-sans text-lg font-semibold tabular-nums">
+                  {formatLocalCatalogPrice(
+                    product.price_cents,
+                    product.currency || "COP",
+                    product.price_cop,
+                  )}
                 </span>
-              )}
-              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                {isSoldOut ? "Sold out" : `${product.stock} in stock`} ·{" "}
-                {product.settle_token}
+                <span className="text-xs font-medium text-muted-foreground">
+                  {LOCAL_DISPLAY_CURRENCY}
+                </span>
+              </div>
+              <span className="text-xs text-muted-foreground">
+                {isSoldOut ? "Agotado" : `${product.stock} disponibles`}
               </span>
             </div>
           </div>
