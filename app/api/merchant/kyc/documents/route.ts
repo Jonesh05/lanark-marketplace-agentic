@@ -46,7 +46,7 @@ async function ensurePrivateKycBucket(
   })
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request): Promise<NextResponse> {
   try {
     const supabase = await createClient()
     const {
@@ -82,6 +82,8 @@ export async function POST(req: Request) {
         { status: 400, headers: NO_STORE_HEADERS },
       )
     }
+
+    const isDraftRequest = formData.get("draft") === "true"
 
     const rawStoreId = formData.get("storeId")
     let requestedStoreId: string | null = null
@@ -124,6 +126,20 @@ export async function POST(req: Request) {
       )
     }
 
+    if (
+      docKindParsed.data === "rut" &&
+      isDraftRequest &&
+      detected.mime !== "application/pdf"
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "El RUT debe cargarse únicamente en formato PDF real.",
+        },
+        { status: 400, headers: NO_STORE_HEADERS },
+      )
+    }
+
     const admin = createAdminClient()
 
     const storeQuery = admin
@@ -132,31 +148,72 @@ export async function POST(req: Request) {
       .eq("owner_id", user.id)
     const { data: store } = requestedStoreId
       ? await storeQuery.eq("id", requestedStoreId).maybeSingle()
-      : await storeQuery.maybeSingle()
+      : await storeQuery.order("created_at", { ascending: true }).limit(1).maybeSingle()
 
-    if (!store) {
+    if (requestedStoreId && !store) {
       return NextResponse.json(
         { ok: false, error: "Tienda no encontrada o sin permisos de propietario." },
         { status: 404, headers: NO_STORE_HEADERS },
       )
     }
 
-    const { data: existingKyc } = await admin
-      .from("store_kyc_records")
-      .select("store_id")
-      .eq("store_id", store.id)
-      .eq("owner_id", user.id)
-      .maybeSingle()
+    const { data: existingKyc } = store
+      ? await admin
+          .from("store_kyc_records")
+          .select("store_id, review_status")
+          .eq("store_id", store.id)
+          .eq("owner_id", user.id)
+          .maybeSingle()
+      : { data: null }
 
-    if (!existingKyc) {
+    if (!isDraftRequest && existingKyc) {
+      const reviewStatus =
+        typeof existingKyc.review_status === "string"
+          ? existingKyc.review_status.trim().toLowerCase()
+          : ""
+      if (reviewStatus === "verified" || reviewStatus === "under_review") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "No puedes reemplazar documentos KYC mientras tu expediente está verificado o en revisión.",
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        )
+      }
+    }
+
+    const isPreOnboardingRut =
+      docKindParsed.data === "rut" && (isDraftRequest || !store || !existingKyc)
+
+    if (isPreOnboardingRut && detected.mime !== "application/pdf") {
       return NextResponse.json(
         {
           ok: false,
-          error:
-            "Primero registra el NIT de tu comercio y acepta la autorización Ley 1581 antes de cargar documentos.",
+          error: "El RUT debe cargarse únicamente en formato PDF real.",
         },
         { status: 400, headers: NO_STORE_HEADERS },
       )
+    }
+
+    if (!isPreOnboardingRut) {
+      if (!store) {
+        return NextResponse.json(
+          { ok: false, error: "Tienda no encontrada o sin permisos de propietario." },
+          { status: 404, headers: NO_STORE_HEADERS },
+        )
+      }
+
+      if (!existingKyc) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "Primero registra el NIT de tu comercio y acepta la autorización Ley 1581 antes de cargar documentos.",
+          },
+          { status: 400, headers: NO_STORE_HEADERS },
+        )
+      }
     }
 
     await ensurePrivateKycBucket(admin)
@@ -185,30 +242,33 @@ export async function POST(req: Request) {
       )
     }
 
-    const updatePayload =
-      docKindParsed.data === "rut"
-        ? { rut_storage_path: objectPath, updated_at: new Date().toISOString() }
-        : { chamber_storage_path: objectPath, updated_at: new Date().toISOString() }
+    if (!isDraftRequest && store && existingKyc) {
+      const updatePayload =
+        docKindParsed.data === "rut"
+          ? { rut_storage_path: objectPath, updated_at: new Date().toISOString() }
+          : { chamber_storage_path: objectPath, updated_at: new Date().toISOString() }
 
-    const { error: updateErr } = await admin
-      .from("store_kyc_records")
-      .update(updatePayload)
-      .eq("store_id", store.id)
-      .eq("owner_id", user.id)
+      const { error: updateErr } = await admin
+        .from("store_kyc_records")
+        .update(updatePayload)
+        .eq("store_id", store.id)
+        .eq("owner_id", user.id)
 
-    if (updateErr) {
-      console.error("[merchant/kyc/documents POST] DB update failed:", updateErr.message)
-      return NextResponse.json(
-        { ok: false, error: "No pudimos vincular el documento al expediente KYC." },
-        { status: 500, headers: NO_STORE_HEADERS },
-      )
+      if (updateErr) {
+        console.error("[merchant/kyc/documents POST] DB update failed:", updateErr.message)
+        return NextResponse.json(
+          { ok: false, error: "No pudimos vincular el documento al expediente KYC." },
+          { status: 500, headers: NO_STORE_HEADERS },
+        )
+      }
     }
 
     return NextResponse.json(
       {
         ok: true,
-        storeId: store.id,
+        storeId: store?.id ?? null,
         docKind: docKindParsed.data,
+        storagePath: objectPath,
         mime: detected.mime,
         hasDocument: true,
       },
@@ -226,7 +286,7 @@ export async function POST(req: Request) {
   }
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request): Promise<NextResponse> {
   try {
     const url = new URL(req.url)
 

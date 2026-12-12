@@ -8,6 +8,20 @@ import { parseCopPrice } from "@/lib/catalog-import/price"
 import { productUnitPriceWei } from "@/lib/pricing"
 import { USDM_DECIMALS } from "@/lib/celo"
 import { formatUnits } from "viem"
+import {
+  computeCreatePayloadFingerprint,
+  normalizeIdempotencyKey,
+  normalizeProductSku,
+  normalizeProductVariant,
+} from "@/domain/value-objects/product-write-identity"
+import {
+  MAX_PRODUCT_PRICE_COP,
+  MIN_PRODUCT_PRICE_COP,
+  normalizeProductIdentityKey,
+  roundUpCopToStep,
+} from "@/domain/value-objects/seller-onboarding"
+import { executeProtectedProductCreate } from "@/application/catalog/product-write-guard"
+import { auditProductPublicationCompleteness } from "@/application/catalog/publication-completeness-audit"
 
 // zod's own messages are English; the merchant gets one plain sentence per field.
 const FIELD_ERRORS: Record<string, string> = {
@@ -18,6 +32,9 @@ const FIELD_ERRORS: Record<string, string> = {
   price: "Escribe el precio.",
   stock: "El stock debe ser un número entero, de 0 en adelante.",
   currency: "La moneda debe ser COP o USD.",
+  sku: "El SKU solo puede tener letras, números, puntos, guiones o guion bajo (máximo 40 caracteres).",
+  variant: "La variante puede tener máximo 80 caracteres.",
+  idempotency_key: "La clave de idempotencia no es válida.",
 }
 
 function inputError(error: z.ZodError): string {
@@ -28,16 +45,33 @@ type ListingPrice = { ok: true; cents: number } | { ok: false; message: string }
 
 /**
  * Price text typed by the merchant -> integer cents. COP goes through the
- * shared es-CO parser ("12.500" is twelve thousand five hundred pesos);
- * other currencies keep the plain decimal format (12.50).
+ * shared es-CO parser ("12.500" is twelve thousand five hundred pesos),
+ * enforces the $50 COP minimum (blocking $0 and $0.01), and rounds up to the
+ * nearest $50 COP step (`$1.992 -> $2.000`). Other currencies keep plain
+ * decimal format (`12.50`).
  */
 function parseListingPrice(raw: string, currency: string): ListingPrice {
   if (currency === "COP") {
     // The edit form prints whole pesos as "12500.00"; read that as no centavos.
     const result = parseCopPrice(raw.replace(/^(\d+)\.00$/, "$1"))
-    return result.ok
-      ? { ok: true, cents: result.priceCents }
-      : { ok: false, message: result.message }
+    if (!result.ok) {
+      return { ok: false, message: result.message }
+    }
+    const rawCop = result.priceCents / 100
+    if (rawCop < MIN_PRODUCT_PRICE_COP) {
+      return {
+        ok: false,
+        message: `El precio mínimo por producto es de $${MIN_PRODUCT_PRICE_COP} COP (en múltiplos de $50 COP).`,
+      }
+    }
+    const roundedCop = roundUpCopToStep(rawCop)
+    if (roundedCop > MAX_PRODUCT_PRICE_COP) {
+      return {
+        ok: false,
+        message: "El precio máximo permitido por producto es de $20.000.000 COP.",
+      }
+    }
+    return { ok: true, cents: Math.round(roundedCop * 100) }
   }
   const match = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(raw)
   if (!match) {
@@ -48,6 +82,121 @@ function parseListingPrice(raw: string, currency: string): ListingPrice {
   return { ok: true, cents }
 }
 
+interface ActiveProductIdentityRow {
+  id?: unknown
+  title?: unknown
+  variant?: unknown
+  sku?: unknown
+  idempotency_key?: unknown
+}
+
+function isMissingColumnDbError(
+  error: { code?: string | null; message?: string | null } | null,
+  columns: ReadonlyArray<string>,
+): boolean {
+  if (!error) return false
+  if (error.code !== "42703" && error.code !== "PGRST204") return false
+  const text = (error.message ?? "").toLowerCase()
+  return columns.some((col) => new RegExp(`\\b${col}\\b`).test(text))
+}
+
+async function findDuplicateActiveProductByIdentity(params: {
+  supabase: Awaited<ReturnType<typeof createClient>>
+  storeId: string
+  shopkeeperId: string
+  title: string
+  variant: string | null
+  sku?: string | null
+  excludeProductId?: string
+  idempotencyKey?: string | null
+}): Promise<
+  | { ok: true; duplicateProductId: string | null; reason?: "sku" | "title" }
+  | { ok: false; error: string }
+> {
+  const {
+    supabase,
+    storeId,
+    shopkeeperId,
+    title,
+    variant,
+    sku,
+    excludeProductId,
+    idempotencyKey,
+  } = params
+
+  const queryColumns = async (columns: string) =>
+    supabase
+      .from("products")
+      .select(columns)
+      .eq("store_id", storeId)
+      .eq("shopkeeper_id", shopkeeperId)
+      .eq("active", true)
+
+  let response = await queryColumns("id,title,variant,sku,idempotency_key")
+  if (
+    response.error &&
+    isMissingColumnDbError(response.error, ["idempotency_key", "variant", "sku"])
+  ) {
+    if (isMissingColumnDbError(response.error, ["variant"])) {
+      response = await queryColumns("id,title")
+    } else {
+      response = await queryColumns("id,title,variant")
+      if (response.error && isMissingColumnDbError(response.error, ["variant"])) {
+        response = await queryColumns("id,title")
+      }
+    }
+  }
+
+  if (response.error) {
+    console.error("[products] duplicate identity preflight failed", {
+      code: response.error.code,
+    })
+    return {
+      ok: false,
+      error: "No pudimos verificar si el producto ya existe en tu tienda. Inténtalo otra vez.",
+    }
+  }
+
+  const rows = Array.isArray(response.data)
+    ? (response.data as ActiveProductIdentityRow[])
+    : []
+  const targetIdentityKey = normalizeProductIdentityKey(title, variant)
+  const normalizedTargetSku = sku ? sku.trim().toLowerCase() : null
+  const normalizedTargetVariant = (variant ?? "").trim().toLowerCase()
+
+  for (const row of rows) {
+    const rowId = typeof row.id === "string" ? row.id : null
+    if (!rowId) continue
+    if (excludeProductId && rowId === excludeProductId) continue
+
+    const rowIdempotencyKey =
+      typeof row.idempotency_key === "string" ? row.idempotency_key : null
+    if (idempotencyKey && rowIdempotencyKey === idempotencyKey) {
+      // Allow cold idempotent replay of the exact same request key.
+      continue
+    }
+
+    const rowVariant = typeof row.variant === "string" ? row.variant : null
+    if (normalizedTargetSku !== null && typeof row.sku === "string") {
+      if (
+        row.sku.trim().toLowerCase() === normalizedTargetSku &&
+        (rowVariant ?? "").trim().toLowerCase() === normalizedTargetVariant
+      ) {
+        return { ok: true, duplicateProductId: rowId, reason: "sku" }
+      }
+    }
+
+    const rowTitle = typeof row.title === "string" ? row.title : ""
+    if (!rowTitle) continue
+
+    if (normalizeProductIdentityKey(rowTitle, rowVariant) === targetIdentityKey) {
+      return { ok: true, duplicateProductId: rowId, reason: "title" }
+    }
+  }
+
+  return { ok: true, duplicateProductId: null }
+}
+
 const ProductInput = z.object({
   title: z.string().min(2).max(120),
   description: z.string().max(800).optional(),
@@ -56,6 +205,9 @@ const ProductInput = z.object({
   price: z.string().trim().min(1).max(40),
   stock: z.coerce.number().int().min(0),
   currency: z.enum(["COP", "USD"]).default("COP"),
+  sku: z.string().optional(),
+  variant: z.string().optional(),
+  idempotency_key: z.string().optional(),
 })
 
 export async function createProduct(formData: FormData) {
@@ -72,9 +224,25 @@ export async function createProduct(formData: FormData) {
     price: formData.get("price"),
     stock: formData.get("stock"),
     currency: formData.get("currency") ?? "COP",
+    sku: formData.get("sku") ?? undefined,
+    variant: formData.get("variant") ?? undefined,
+    idempotency_key: formData.get("idempotency_key") ?? undefined,
   })
   if (!parsed.success) {
     return { ok: false as const, error: inputError(parsed.error) }
+  }
+
+  const normalizedSku = normalizeProductSku(parsed.data.sku)
+  if (!normalizedSku.ok) {
+    return { ok: false as const, error: normalizedSku.error }
+  }
+  const normalizedVariant = normalizeProductVariant(parsed.data.variant)
+  if (!normalizedVariant.ok) {
+    return { ok: false as const, error: normalizedVariant.error }
+  }
+  const normalizedIdempotencyKey = normalizeIdempotencyKey(parsed.data.idempotency_key)
+  if (!normalizedIdempotencyKey.ok) {
+    return { ok: false as const, error: normalizedIdempotencyKey.error }
   }
 
   // Ensure shopkeeper role
@@ -112,26 +280,129 @@ export async function createProduct(formData: FormData) {
   if (store.owner_id !== user.id) {
     return { ok: false as const, error: "Solo puedes publicar productos en tu propia tienda." }
   }
-  const { error } = await supabase.from("products").insert({
-    shopkeeper_id: user.id,
-    store_id: store.id,
-    title: parsed.data.title.trim(),
-    description: parsed.data.description?.trim() || null,
-    image_url: parsed.data.image_url || null,
-    price_cents: cents,
-    price_USDM: formatUnits(productUnitPriceWei(cents, parsed.data.currency, null), USDM_DECIMALS),
+
+  const title = parsed.data.title.trim()
+  const description = parsed.data.description?.trim() || null
+  const imageUrl = parsed.data.image_url || null
+  const priceUsdm = formatUnits(productUnitPriceWei(cents, parsed.data.currency, null), USDM_DECIMALS)
+  const sku = normalizedSku.value
+  const variant = normalizedVariant.value
+  const idempotencyKey = normalizedIdempotencyKey.value
+
+  // Prevent duplicate active (normalized_title, normalized_variant) and
+  // (sku, variant) within the same store while allowing distinct variants and
+  // exact idempotent replays.
+  const identityCheck = await findDuplicateActiveProductByIdentity({
+    supabase,
+    storeId: store.id,
+    shopkeeperId: user.id,
+    title,
+    variant,
+    sku,
+    idempotencyKey,
+  })
+  if (!identityCheck.ok) {
+    return { ok: false as const, error: identityCheck.error }
+  }
+  if (identityCheck.duplicateProductId !== null) {
+    return {
+      ok: false as const,
+      duplicate: true as const,
+      existingProductId: identityCheck.duplicateProductId,
+      error:
+        identityCheck.reason === "sku"
+          ? "Ya existe un producto en tu tienda con ese SKU y variante."
+          : variant
+            ? `Ya existe un producto activo llamado "${title}" con la variante "${variant}" en tu tienda. Cambia el nombre o usa una variante distinta.`
+            : `Ya existe un producto activo llamado "${title}" en tu tienda. Cambia el nombre o agrega una variante distinta.`,
+    }
+  }
+
+  const payloadFingerprint = computeCreatePayloadFingerprint({
+    title,
+    priceCents: cents,
     currency: parsed.data.currency,
     stock: parsed.data.stock,
-    active: true,
+    description,
+    imageUrl,
+    category: null,
+    variant,
   })
 
-  if (error) {
-    console.error("[products] create failed", { code: error.code })
+  const outcome = await executeProtectedProductCreate({
+    supabase,
+    shopkeeperId: user.id,
+    idempotencyKey,
+    sku,
+    variant,
+    payloadFingerprint,
+    insertPayload: {
+      shopkeeper_id: user.id,
+      store_id: store.id,
+      title,
+      description,
+      image_url: imageUrl,
+      price_cents: cents,
+      price_USDM: priceUsdm,
+      currency: parsed.data.currency,
+      stock: parsed.data.stock,
+      active: true,
+    },
+    selectColumns: idempotencyKey || sku ? "id,title,price_cents,currency,stock,active" : undefined,
+  })
+
+  if (outcome.status === "error") {
+    console.error("[products] create failed", { code: outcome.code })
     return { ok: false as const, error: "No pudimos guardar el producto. Inténtalo otra vez." }
   }
 
+  if (outcome.status === "duplicate_conflict") {
+    return {
+      ok: false as const,
+      duplicate: true as const,
+      existingProductId: outcome.existing.id,
+      error: "Ya existe un producto en tu tienda con ese SKU y variante.",
+    }
+  }
+
+  if (outcome.status === "idempotent_replay") {
+    return {
+      ok: true as const,
+      idempotent: true as const,
+      productId: outcome.product?.id ?? null,
+    }
+  }
+
+  auditProductPublicationCompleteness({
+    workflow: "manual_create",
+    action: "create",
+    shopkeeperId: user.id,
+    storeId: store.id,
+    productId: outcome.product?.id ?? null,
+    sku,
+    previousPublished: null,
+    product: {
+      title,
+      description,
+      imageUrl,
+      priceCents: cents,
+      priceUsdm,
+      currency: parsed.data.currency,
+      stock: parsed.data.stock,
+      category: null,
+      active: true,
+    },
+  })
+
   revalidatePath("/")
   revalidatePath("/dashboard")
+  if (idempotencyKey !== null) {
+    return {
+      ok: true as const,
+      idempotent: false as const,
+      productId: outcome.product?.id ?? null,
+    }
+  }
   return { ok: true as const }
 }
 
@@ -227,10 +498,32 @@ export async function updateProduct(formData: FormData) {
     changes.currency = { from: existing.currency, to: parsed.data.currency }
   }
   if ("price_cents" in updates || "currency" in updates) {
-    const nextCents = typeof updates.price_cents === "number" ? updates.price_cents : existing.price_cents
+    let nextCents = typeof updates.price_cents === "number" ? updates.price_cents : existing.price_cents
     const nextCurrency = parsed.data.currency ?? existing.currency
     if (!Number.isSafeInteger(nextCents) || nextCents <= 0 || !["COP", "USD"].includes(nextCurrency)) {
       return { ok: false as const, error: "El precio debe ser positivo y la moneda debe ser COP o USD." }
+    }
+    if (nextCurrency === "COP") {
+      const nextCop = nextCents / 100
+      if (nextCop < MIN_PRODUCT_PRICE_COP) {
+        return {
+          ok: false as const,
+          error: `El precio mínimo por producto es de $${MIN_PRODUCT_PRICE_COP} COP (en múltiplos de $50 COP).`,
+        }
+      }
+      const roundedCop = roundUpCopToStep(nextCop)
+      if (roundedCop > MAX_PRODUCT_PRICE_COP) {
+        return {
+          ok: false as const,
+          error: "El precio máximo permitido por producto es de $20.000.000 COP.",
+        }
+      }
+      const roundedCents = Math.round(roundedCop * 100)
+      if (roundedCents !== nextCents) {
+        nextCents = roundedCents
+        updates.price_cents = roundedCents
+        changes.price_cents = { from: existing.price_cents, to: roundedCents }
+      }
     }
     const nextPriceUSDM = formatUnits(productUnitPriceWei(nextCents, nextCurrency, null), USDM_DECIMALS)
     updates.price_USDM = nextPriceUSDM
@@ -243,6 +536,33 @@ export async function updateProduct(formData: FormData) {
 
   if (Object.keys(updates).length === 0) {
     return { ok: true as const, message: "No hay cambios para guardar." }
+  }
+
+  const nextActive = typeof updates.active === "boolean" ? updates.active : Boolean(existing.active)
+  const titleChanged = typeof updates.title === "string"
+  const reactivating = updates.active === true && !existing.active
+  if (nextActive && (titleChanged || reactivating) && typeof existing.store_id === "string") {
+    const nextTitle = typeof updates.title === "string" ? updates.title : String(existing.title ?? "")
+    const existingVariant = typeof existing.variant === "string" ? existing.variant : null
+    const identityCheck = await findDuplicateActiveProductByIdentity({
+      supabase,
+      storeId: existing.store_id,
+      shopkeeperId: user.id,
+      title: nextTitle,
+      variant: existingVariant,
+      excludeProductId: parsed.data.id,
+    })
+    if (!identityCheck.ok) {
+      return { ok: false as const, error: identityCheck.error }
+    }
+    if (identityCheck.duplicateProductId !== null) {
+      return {
+        ok: false as const,
+        error: existingVariant
+          ? `Ya existe otro producto activo llamado "${nextTitle}" con la variante "${existingVariant}" en tu tienda.`
+          : `Ya existe otro producto activo llamado "${nextTitle}" en tu tienda. Cambia el nombre o agrega una variante distinta.`,
+      }
+    }
   }
 
   const { data: updated, error } = await supabase
@@ -269,12 +589,48 @@ export async function updateProduct(formData: FormData) {
     new_values: updated,
   })
 
+  const merged = { ...existing, ...(updated ?? {}) }
+  auditProductPublicationCompleteness({
+    workflow: "manual_update",
+    action: "update",
+    shopkeeperId: user.id,
+    storeId:
+      typeof updated?.store_id === "string"
+        ? updated.store_id
+        : typeof existing.store_id === "string"
+          ? existing.store_id
+          : null,
+    productId: parsed.data.id,
+    sku:
+      typeof updated?.sku === "string"
+        ? updated.sku
+        : typeof existing.sku === "string"
+          ? existing.sku
+          : null,
+    previousPublished: Boolean(existing.active),
+    product: {
+      title: merged.title,
+      description: merged.description,
+      imageUrl: merged.image_url,
+      thumbnailUrl: merged.thumbnail_url,
+      priceCents: merged.price_cents,
+      priceUsdm: merged.price_USDM,
+      currency: merged.currency,
+      stock: merged.stock,
+      category: merged.category,
+      active: Boolean(merged.active),
+    },
+  })
+
   revalidatePath("/")
   revalidatePath("/dashboard")
   return { ok: true as const, updated }
 }
 
-export async function toggleProductActive(productId: string, active: boolean) {
+export async function toggleProductActive(
+  productId: string,
+  active: boolean,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -291,6 +647,32 @@ export async function toggleProductActive(productId: string, active: boolean) {
   if (!existing) return { ok: false as const, error: "Product not found" }
   if (existing.shopkeeper_id !== user.id) {
     return { ok: false as const, error: "You can only edit your own products" }
+  }
+
+  if (active === true && typeof existing.store_id === "string") {
+    const existingTitle = typeof existing.title === "string" ? existing.title : ""
+    const existingVariant =
+      typeof existing.variant === "string" ? existing.variant : null
+    if (existingTitle.trim().length > 0) {
+      const identityCheck = await findDuplicateActiveProductByIdentity({
+        supabase,
+        storeId: existing.store_id,
+        shopkeeperId: user.id,
+        title: existingTitle,
+        variant: existingVariant,
+        excludeProductId: productId,
+      })
+      if (!identityCheck.ok) {
+        return { ok: false as const, error: identityCheck.error }
+      }
+      if (identityCheck.duplicateProductId !== null) {
+        return {
+          ok: false as const,
+          error:
+            "Ya existe un producto activo con este mismo nombre y variante en tu tienda.",
+        }
+      }
+    }
   }
 
   const { error } = await supabase
@@ -314,6 +696,28 @@ export async function toggleProductActive(productId: string, active: boolean) {
       new_values: { active },
     })
   }
+
+  auditProductPublicationCompleteness({
+    workflow: "manual_publish_toggle",
+    action: "publish_transition",
+    shopkeeperId: user.id,
+    storeId: typeof existing.store_id === "string" ? existing.store_id : null,
+    productId,
+    sku: typeof existing.sku === "string" ? existing.sku : null,
+    previousPublished: Boolean(existing.active),
+    product: {
+      title: existing.title,
+      description: existing.description,
+      imageUrl: existing.image_url,
+      thumbnailUrl: existing.thumbnail_url,
+      priceCents: existing.price_cents,
+      priceUsdm: existing.price_USDM,
+      currency: existing.currency,
+      stock: existing.stock,
+      category: existing.category,
+      active,
+    },
+  })
 
   revalidatePath("/")
   revalidatePath("/dashboard")

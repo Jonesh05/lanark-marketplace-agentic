@@ -297,3 +297,238 @@
     grid-template-columns: repeat(var(--catalog-count, 4), minmax(0, 17.5rem));
   }
 }
+
+/* Bitzee: precision vector HUD companion.
+   Motion stays strictly on GPU-composited transform, opacity, and
+   stroke-dashoffset so the SVG never triggers layout reflow. */
+.bitzee-core {
+  overflow: visible;
+  transform-origin: center;
+}
+
+.bitzee-core__orbit,
+.bitzee-core__reticle,
+.bitzee-core__seed,
+.bitzee-core__aperture,
+.bitzee-core__spark {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bitzee-core__orbit--outer {
+  animation: bitzee-spin 20s linear infinite;
+}
+
+.bitzee-core__orbit--inner {
+  animation: bitzee-spin-reverse 12s linear infinite;
+}
+
+.bitzee-core__progress {
+  transition: stroke-dashoffset 380ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bitzee-core__facet {
+  transition: opacity 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bitzee-core__aperture {
+  transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bitzee-core__aperture--locked {
+  transform: scale(0.88);
+}
+
+.bitzee-core__seed {
+  animation: bitzee-seed-breathe 4.8s ease-in-out infinite;
+}
+
+.bitzee-core__spark {
+  animation: bitzee-spark-breathe 2.8s ease-in-out infinite;
+}
+
+.bitzee-core--burst {
+  animation: bitzee-core-tap 520ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.bitzee-core--burst .bitzee-core__seed {
+  animation: bitzee-seed-tap 520ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.bitzee-core--burst .bitzee-core__spark {
+  animation: bitzee-spark-tap 520ms ease-out;
+}
+
+.bitzee-core--pulse .bitzee-core__reticle {
+  animation: bitzee-stage-pulse 460ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bitzee-core--pulse .bitzee-core__seed {
+  animation:
+    bitzee-stage-pulse 460ms cubic-bezier(0.16, 1, 0.3, 1),
+    bitzee-seed-breathe 4.8s 460ms ease-in-out infinite;
+}
+
+.bitzee-core--pending .bitzee-core__orbit--outer {
+  animation-duration: 28s;
+}
+
+.bitzee-core--pending .bitzee-core__orbit--inner {
+  animation-duration: 18s;
+}
+
+.bitzee-core--success .bitzee-core__reticle {
+  animation: bitzee-reticle-lock 640ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.bitzee-core--success .bitzee-core__orbit--outer {
+  animation:
+    bitzee-orbit-arrive 760ms cubic-bezier(0.16, 1, 0.3, 1),
+    bitzee-spin 24s 760ms linear infinite;
+}
+
+.bitzee-core--success .bitzee-core__orbit--inner {
+  animation:
+    bitzee-orbit-arrive 680ms 80ms cubic-bezier(0.16, 1, 0.3, 1),
+    bitzee-spin-reverse 16s 760ms linear infinite;
+}
+
+.bitzee-core--success .bitzee-core__seed {
+  animation:
+    bitzee-seed-arrive 660ms cubic-bezier(0.16, 1, 0.3, 1) both,
+    bitzee-seed-breathe 5.2s 660ms ease-in-out infinite;
+}
+
+.bitzee-core--success .bitzee-core__check {
+  stroke-dasharray: 36;
+  stroke-dashoffset: 36;
+  animation: bitzee-check-draw 460ms 260ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+.bitzee-result {
+  animation: bitzee-result-arrive 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes bitzee-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes bitzee-spin-reverse {
+  to { transform: rotate(-360deg); }
+}
+
+@keyframes bitzee-seed-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.035); }
+}
+
+@keyframes bitzee-spark-breathe {
+  0%, 100% { opacity: 0.38; transform: scale(0.82); }
+  50% { opacity: 1; transform: scale(1.16); }
+}
+
+@keyframes bitzee-core-tap {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(0.9); }
+  72% { transform: scale(1.08); }
+}
+
+@keyframes bitzee-seed-tap {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  38% { transform: rotate(-8deg) scale(0.82); }
+  72% { transform: rotate(4deg) scale(1.12); }
+}
+
+@keyframes bitzee-spark-tap {
+  0% { opacity: 0.35; transform: scale(0.6); }
+  45% { opacity: 1; transform: scale(2.05); }
+  100% { opacity: 0.6; transform: scale(1); }
+}
+
+@keyframes bitzee-stage-pulse {
+  0% { opacity: 0.65; transform: scale(0.92); }
+  55% { opacity: 1; transform: scale(1.09); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes bitzee-orbit-arrive {
+  from { opacity: 0; transform: rotate(-110deg) scale(0.45); }
+  to { opacity: 1; transform: rotate(0deg) scale(1); }
+}
+
+@keyframes bitzee-reticle-lock {
+  0% { opacity: 0; transform: rotate(-45deg) scale(1.22); }
+  70% { opacity: 0.65; transform: rotate(3deg) scale(0.97); }
+  100% { opacity: 0.45; transform: rotate(0deg) scale(1); }
+}
+
+@keyframes bitzee-seed-arrive {
+  from { opacity: 0; transform: rotate(-30deg) scale(0.32); }
+  68% { opacity: 1; transform: rotate(5deg) scale(1.08); }
+  to { opacity: 1; transform: rotate(0deg) scale(1); }
+}
+
+@keyframes bitzee-check-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes bitzee-result-arrive {
+  from { opacity: 0; transform: translateY(8px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Directional mobile-first horizontal step transitions for onboarding wizard. */
+.onboarding-slide-forward {
+  animation: onboarding-slide-in-forward 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.onboarding-slide-backward {
+  animation: onboarding-slide-in-backward 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes onboarding-slide-in-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes onboarding-slide-in-backward {
+  from {
+    opacity: 0;
+    transform: translate3d(-22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bitzee-core,
+  .bitzee-core__orbit,
+  .bitzee-core__reticle,
+  .bitzee-core__seed,
+  .bitzee-core__spark,
+  .bitzee-core--burst,
+  .bitzee-core--pulse,
+  .bitzee-result,
+  .onboarding-slide-forward,
+  .onboarding-slide-backward {
+    animation: none !important;
+  }
+
+  .bitzee-core__progress,
+  .bitzee-core__facet,
+  .bitzee-core__aperture {
+    transition: none !important;
+  }
+
+  .bitzee-core--success .bitzee-core__check {
+    stroke-dashoffset: 0 !important;
+  }
+}

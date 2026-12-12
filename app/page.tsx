@@ -3,7 +3,7 @@ import { Suspense } from "react"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
-import { getRequestRegion, type RequestRegion } from "@/lib/geo"
+import { getRequestRegion, resolveColombiaHomeRegion, type RequestRegion } from "@/lib/geo"
 import { SiteHeader } from "@/components/site-header"
 import { MarketplaceHome } from "@/components/marketplace/marketplace-home"
 import { fetchMarketplaceData } from "@/components/marketplace/data"
@@ -66,5 +66,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Dis
 
 async function MarketplaceContent({ filter, region }: { filter: DiscoveryFilter; region: RequestRegion }) {
   const data = await fetchMarketplaceData(filter)
-  return <MarketplaceHome data={data} filter={filter} initialRegion={region} />
+  const activeCities = [
+    ...(data.coverage?.activeMunicipalities.map((municipality) => municipality.municipalityName) ?? []),
+    ...data.stores
+      .map((store) => store.city)
+      .filter((city): city is string => typeof city === "string" && city.trim().length > 0),
+  ]
+  const homeRegion = resolveColombiaHomeRegion(region, activeCities)
+  return <MarketplaceHome data={data} filter={filter} initialRegion={homeRegion} />
 }

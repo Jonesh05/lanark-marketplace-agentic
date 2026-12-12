@@ -1266,6 +1266,13 @@ function installSession({ user = { id: OWNER.shopkeeperId }, authError = null, a
     if (call.table === "products" && used("insert")) return answers.insert ?? ok(null, 201)
     if (call.table === "products" && used("update")) return answers.update ?? ok({ ...answers.product?.data, ...args("update")[0] })
     if (call.table === "products" && used("single")) return answers.product ?? ok(null)
+    if (
+      call.table === "products" &&
+      used("select") &&
+      call.ops.some(([name, opArgs]) => name === "eq" && opArgs[0] === "active")
+    ) {
+      return answers.activeProducts ?? ok([])
+    }
     if (call.table === "offers") return answers.offer ?? ok({ id: "offer-1" }, 201)
     throw new Error(`unplanned query on ${call.table}`)
   }
@@ -1760,8 +1767,15 @@ describe("product form prices", () => {
   const inserted = (state) => argsOf(state.calls.find((call) => call.ops.some(([name]) => name === "insert") && call.table === "products"), "insert")[0]
   const updated = (state) => state.calls.find((call) => call.ops.some(([name]) => name === "update"))
 
-  it('createProduct saves "12.500" as 12.500 pesos, not 12,50', async () => {
-    for (const [typed, cents] of [["12.500", 1_250_000], ["12500", 1_250_000], ["12.500,50", 1_250_050], ["$ 1.250.000", 125_000_000], ["12500.00", 1_250_000]]) {
+  it('createProduct saves "12.500" as 12.500 pesos and ceiling-rounds COP prices to $50 COP steps', async () => {
+    for (const [typed, cents] of [
+      ["12.500", 1_250_000],
+      ["12500", 1_250_000],
+      ["12.500,50", 1_255_000],
+      ["1.992", 200_000],
+      ["$ 1.250.000", 125_000_000],
+      ["12500.00", 1_250_000],
+    ]) {
       const state = installSession()
       assert.deepEqual(await createProduct(form({ title: "Arroz blanco 500 g", price: typed, stock: "4" })), { ok: true })
       assert.equal(inserted(state).price_cents, cents, typed)
@@ -1808,7 +1822,13 @@ describe("product form prices", () => {
   })
 
   it("createProduct refuses ambiguous, tiny and non-numeric prices in es-CO and saves nothing", async () => {
-    for (const [typed, pattern] of [["12.50", /sin decimales/], ["12", /precio mínimo es \$50/], ["doce mil", /no es un número/], ["-500", /negativo/]]) {
+    for (const [typed, pattern] of [
+      ["12.50", /sin decimales/],
+      ["0,01", /precio mínimo es \$50/],
+      ["12", /precio mínimo es \$50/],
+      ["doce mil", /no es un número/],
+      ["-500", /negativo/],
+    ]) {
       const state = installSession()
       const result = await createProduct(form({ title: "Arroz blanco 500 g", price: typed, stock: "4" }))
       assert.equal(result.ok, false)

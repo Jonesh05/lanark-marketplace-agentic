@@ -5,13 +5,31 @@ import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
 import { SiteHeader } from "@/components/site-header"
 import { Button } from "@/components/ui/button"
-import { LanarkLogo } from "@/components/lanark-logo"
 import { StoreBrandLogo } from "@/components/store/store-brand-logo"
 import { StoreLogoField } from "@/components/store/store-logo-field"
 import { isBrandPresetUri } from "@/domain/value-objects/store-brand"
-import { ShopkeeperStoreSchema, CatalogItemSchema } from "@/lib/agent/tools"
-import { ShieldCheck, ArrowRight, CheckCircle2, Zap, Clock, MapPin } from "lucide-react"
+import {
+  SELLER_INTERNAL_TAX_CODES,
+  SELLER_PREP_TIME_OPTIONS,
+  SELLER_RUBRO_OPTIONS,
+  SellerStoreStepSchema,
+  buildSellerStoreSlug,
+  resolveSellerRubro,
+  resolveStoreVisibilityStatus,
+  type SellerInternalTaxCode,
+  type StoreOnboardingStage,
+  type StoreVisibilityTone,
+} from "@/domain/value-objects/seller-onboarding"
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  MapPin,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react"
 import { StoreLocationFields } from "@/components/location/store-location-fields"
+import { SellerOnboardingWizard } from "@/components/seller/seller-onboarding-wizard"
 import {
   getLocationAdapter,
   toMunicipalitySummaries,
@@ -19,65 +37,6 @@ import {
 import type { MunicipalitySummary } from "@/lib/location/types"
 
 export const dynamic = "force-dynamic"
-
-const RUBRO_OPTIONS = [
-  {
-    code: "5611",
-    rubro: "Restaurante, Cafetería o Comidas Preparadas",
-    businessCategory: "Restaurante",
-    legacyCategory: "restaurante",
-  },
-  {
-    code: "4711",
-    rubro: "Tienda de Barrio, Minimercado o Supermercado",
-    businessCategory: "Minimercado / Supermercado",
-    legacyCategory: "bodega",
-  },
-  {
-    code: "4719",
-    rubro: "Variedades, Miscelánea y Comercio al por Menor",
-    businessCategory: "Variedades & Miscelánea",
-    legacyCategory: "otro",
-  },
-  {
-    code: "4761",
-    rubro: "Papelería, Librería o Miscelánea",
-    businessCategory: "Papelería",
-    legacyCategory: "otro",
-  },
-  {
-    code: "5630",
-    rubro: "Gastrobar, Cervecería o Licores",
-    businessCategory: "Gastrobar",
-    legacyCategory: "restaurante",
-  },
-  {
-    code: "9602",
-    rubro: "Peluquería, Barbería o Cuidado Personal",
-    businessCategory: "Barbería & Cuidado Personal",
-    legacyCategory: "otro",
-  },
-  {
-    code: "4741",
-    rubro: "Tecnología, Audio y Computación",
-    businessCategory: "Tecnología",
-    legacyCategory: "tecnologia",
-  },
-  {
-    code: "4771",
-    rubro: "Moda, Ropa y Calzado",
-    businessCategory: "Moda & Calzado",
-    legacyCategory: "moda",
-  },
-] as const
-
-type InternalTaxCode = (typeof RUBRO_OPTIONS)[number]["code"]
-
-const PREP_TIME_OPTIONS = [
-  { minutes: 30, label: "Express 20-35 min" },
-  { minutes: 45, label: "Estándar 45-60 min" },
-  { minutes: 180, label: "Mismo día" },
-] as const
 
 // Countries WITHOUT an official dataset wired yet keep a static short list.
 // Colombia is not here on purpose: its municipalities come from the DANE
@@ -91,25 +50,29 @@ const MAIN_CITIES = [
   { country: "PE", city: "Cusco" },
 ] as const
 
-const RUBRO_CODE_ALIASES: Readonly<Record<string, InternalTaxCode>> = {
-  "8219": "4761",
+function visibilityBadgeClass(tone: StoreVisibilityTone): string {
+  switch (tone) {
+    case "verified":
+      return "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+    case "review":
+      return "border-amber-500/40 bg-amber-500/10 text-amber-300"
+    case "rejected":
+      return "border-destructive/50 bg-destructive/10 text-destructive"
+    case "pending":
+    default:
+      return "border-amber-500/35 bg-amber-500/10 text-amber-200"
+  }
 }
 
-function resolveRubroSelection(rawInput: string): (typeof RUBRO_OPTIONS)[number] {
-  const cleaned = rawInput.trim()
-  const canonicalCode = RUBRO_CODE_ALIASES[cleaned] ?? cleaned
-  const byCode = RUBRO_OPTIONS.find((opt) => opt.code === canonicalCode)
-  if (byCode) return byCode
-
-  const lower = cleaned.toLowerCase()
-  const byRubro = RUBRO_OPTIONS.find(
-    (opt) =>
-      opt.rubro.toLowerCase() === lower ||
-      opt.businessCategory.toLowerCase() === lower,
+function isCountryCodeColumnMissing(error: {
+  code?: string | null
+  message?: string | null
+}): boolean {
+  return (
+    Boolean(error.code && UNDEFINED_COLUMN_CODES.has(error.code)) &&
+    typeof error.message === "string" &&
+    error.message.includes("country_code")
   )
-  if (byRubro) return byRubro
-
-  return RUBRO_OPTIONS[1]
 }
 
 function formatPrepTimeBadge(minutes: number | null | undefined): string {
@@ -176,6 +139,154 @@ async function resolveStoreLocation(input: {
 
 // Postgres "undefined_column" and PostgREST "column not in schema cache".
 const UNDEFINED_COLUMN_CODES = new Set(["42703", "PGRST204"])
+
+interface SellerKycResumeInfo {
+  readonly actionRequiredFields: readonly string[]
+  readonly personType: string | null
+  readonly documentType: string | null
+  readonly documentMasked: string | null
+  readonly splitEntityCode: string | null
+  readonly splitAccountType: string | null
+  readonly splitAccountMasked: string | null
+  readonly rutStoragePath: string | null
+}
+
+function formatCompletedRailStatus(
+  status: string,
+  rail: "fiat" | "celo",
+  hasCeloAddress: boolean,
+): { label: string; toneClass: string } {
+  const normalized = status.trim().toLowerCase()
+  if (normalized === "active") {
+    return { label: "Activo", toneClass: "text-emerald-400" }
+  }
+  if (normalized === "pending_activation") {
+    return { label: "Activación en curso", toneClass: "text-amber-300" }
+  }
+  if (normalized === "action_required") {
+    return { label: "Requiere ajuste", toneClass: "text-amber-300" }
+  }
+  if (rail === "celo") {
+    return hasCeloAddress
+      ? { label: "Billetera vinculada", toneClass: "text-emerald-400" }
+      : { label: "Opcional · sin configurar", toneClass: "text-muted-foreground" }
+  }
+  return { label: "Pendiente", toneClass: "text-muted-foreground" }
+}
+
+function readStoreTextColumn(
+  storeRow: Record<string, unknown> | null | undefined,
+  column: string,
+): string | null {
+  if (!storeRow) return null
+  const value = storeRow[column]
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : null
+}
+
+async function readStoreKycResumeInfo(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  storeId: string,
+  ownerId: string,
+): Promise<SellerKycResumeInfo> {
+  const empty: SellerKycResumeInfo = {
+    actionRequiredFields: [],
+    personType: null,
+    documentType: null,
+    documentMasked: null,
+    splitEntityCode: null,
+    splitAccountType: null,
+    splitAccountMasked: null,
+    rutStoragePath: null,
+  }
+
+  const { data, error } = await supabase
+    .from("store_kyc_records")
+    .select(
+      "action_required_fields, person_type, document_type, document_masked, split_entity_code, split_account_type, split_account_masked, rut_storage_path",
+    )
+    .eq("store_id", storeId)
+    .eq("owner_id", ownerId)
+    .maybeSingle()
+
+  if (error) {
+    if (error.code && UNDEFINED_COLUMN_CODES.has(error.code)) {
+      const { data: legacyData, error: legacyError } = await supabase
+        .from("store_kyc_records")
+        .select("document_type, document_masked, rut_storage_path")
+        .eq("store_id", storeId)
+        .eq("owner_id", ownerId)
+        .maybeSingle()
+
+      if (!legacyError && legacyData) {
+        return {
+          ...empty,
+          documentType:
+            typeof legacyData.document_type === "string"
+              ? legacyData.document_type
+              : null,
+          documentMasked:
+            typeof legacyData.document_masked === "string"
+              ? legacyData.document_masked
+              : null,
+          rutStoragePath:
+            typeof legacyData.rut_storage_path === "string"
+              ? legacyData.rut_storage_path
+              : null,
+        }
+      }
+
+      const { data: minimalData } = await supabase
+        .from("store_kyc_records")
+        .select("rut_storage_path")
+        .eq("store_id", storeId)
+        .eq("owner_id", ownerId)
+        .maybeSingle()
+      return {
+        ...empty,
+        rutStoragePath:
+          typeof minimalData?.rut_storage_path === "string"
+            ? minimalData.rut_storage_path
+            : null,
+      }
+    }
+    return empty
+  }
+
+  if (!data) return empty
+
+  const rawFields: unknown = data.action_required_fields
+  const actionRequiredFields = Array.isArray(rawFields)
+    ? rawFields.filter(
+        (entry): entry is string =>
+          typeof entry === "string" && entry.trim().length > 0,
+      )
+    : []
+
+  return {
+    actionRequiredFields,
+    personType: typeof data.person_type === "string" ? data.person_type : null,
+    documentType:
+      typeof data.document_type === "string" ? data.document_type : null,
+    documentMasked:
+      typeof data.document_masked === "string" ? data.document_masked : null,
+    splitEntityCode:
+      typeof data.split_entity_code === "string"
+        ? data.split_entity_code
+        : null,
+    splitAccountType:
+      typeof data.split_account_type === "string"
+        ? data.split_account_type
+        : null,
+    splitAccountMasked:
+      typeof data.split_account_masked === "string"
+        ? data.split_account_masked
+        : null,
+    rutStoragePath:
+      typeof data.rut_storage_path === "string" ? data.rut_storage_path : null,
+  }
+}
 
 /**
  * Writes the DIVIPOLA codes in a SEPARATE update, after the main store write
@@ -265,15 +376,7 @@ const StoreProfileFormSchema = z.object({
     .string()
     .trim()
     .max(400, "La descripción del comercio no debe superar 400 caracteres"),
-  internal_tax_code: z.enum([
-    "5611",
-    "4711",
-    "4761",
-    "5630",
-    "9602",
-    "4741",
-    "4771",
-  ]),
+  internal_tax_code: z.enum(SELLER_INTERNAL_TAX_CODES),
   country: z.enum(["CO", "MX", "PE"]),
   city: z
     .string()
@@ -286,17 +389,6 @@ const StoreProfileFormSchema = z.object({
     .max(80, "El nombre del barrio o sector es demasiado largo"),
   prep_time_minutes: z.union([z.literal(30), z.literal(45), z.literal(180)]),
 })
-
-function buildStoreSlug(storeName: string, userId: string): string {
-  const baseSlug = storeName
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48)
-  return `${baseSlug || "comercio"}-${userId.slice(0, 6)}`
-}
 
 function parsePrepTimeMinutes(raw: FormDataEntryValue | null): 30 | 45 | 180 {
   const n = Number(String(raw ?? "30").trim())
@@ -319,7 +411,7 @@ function extractStoreFormFields(formData: FormData) {
       formData.get("ciiu_code") ??
       "4711",
   ).trim()
-  const resolvedRubro = resolveRubroSelection(rawRubroOrCode)
+  const resolvedRubro = resolveSellerRubro(rawRubroOrCode)
 
   const rawCountry = String(formData.get("country") ?? "CO")
     .trim()
@@ -430,87 +522,94 @@ export async function saveStoreProfile(formData: FormData) {
   const bannerValue = banner_url.length > 0 ? banner_url : null
   const descriptionValue = description.length > 0 ? description : null
   const neighborhoodValue = neighborhood.length > 0 ? neighborhood : null
-  const uniqueSlug = buildStoreSlug(name, user.id)
 
   const { data: existingStore } = await supabase
     .from("stores")
-    .select("id")
+    .select("id, slug")
     .eq("owner_id", user.id)
     .maybeSingle()
+
+  const preservedSlug =
+    existingStore?.slug && existingStore.slug.trim().length > 0
+      ? existingStore.slug.trim()
+      : buildSellerStoreSlug(name, user.id)
+
+  const baseProfileFields = {
+    name,
+    logo_url: logoValue,
+    banner_url: bannerValue,
+    description: descriptionValue,
+    business_rubro: resolvedRubro.label,
+    internal_tax_code,
+    business_category: resolvedRubro.label,
+    ciiu_code: internal_tax_code,
+    country,
+    city,
+    neighborhood: neighborhoodValue,
+    prep_time_minutes,
+  }
 
   if (!existingStore?.id) {
     const { error: insertErr } = await supabase.from("stores").insert({
       owner_id: user.id,
-      name,
-      slug: uniqueSlug,
-      logo_url: logoValue,
-      banner_url: bannerValue,
-      description: descriptionValue,
-      business_rubro: resolvedRubro.rubro,
-      internal_tax_code,
-      business_category: resolvedRubro.rubro,
-      ciiu_code: internal_tax_code,
-      country,
-      city,
-      neighborhood: neighborhoodValue,
-      prep_time_minutes,
+      slug: preservedSlug,
+      ...baseProfileFields,
+      country_code: country,
       active: true,
     })
 
     if (insertErr) {
-      const { error: fallbackErr } = await supabase.from("stores").insert({
-        owner_id: user.id,
-        name,
-        slug: uniqueSlug,
-        logo_url: logoValue,
-        description: descriptionValue,
-        country,
-        active: true,
-      })
-      if (fallbackErr) {
+      if (isCountryCodeColumnMissing(insertErr)) {
+        const { error: retryErr } = await supabase.from("stores").insert({
+          owner_id: user.id,
+          slug: preservedSlug,
+          ...baseProfileFields,
+          active: true,
+        })
+        if (retryErr) {
+          redirect(
+            `/profile/seller?error=${encodeURIComponent(retryErr.message)}`,
+          )
+        }
+      } else {
         redirect(
-          `/profile/seller?error=${encodeURIComponent(fallbackErr.message)}`,
+          `/profile/seller?error=${encodeURIComponent(insertErr.message)}`,
         )
       }
     }
   } else {
+    const updatePayload = {
+      ...baseProfileFields,
+      ...(existingStore.slug && existingStore.slug.trim().length > 0
+        ? {}
+        : { slug: preservedSlug }),
+      updated_at: new Date().toISOString(),
+    }
+
     const { error: updateErr } = await supabase
       .from("stores")
       .update({
-        name,
-        slug: uniqueSlug,
-        logo_url: logoValue,
-        banner_url: bannerValue,
-        description: descriptionValue,
-        business_rubro: resolvedRubro.rubro,
-        internal_tax_code,
-        business_category: resolvedRubro.rubro,
-        ciiu_code: internal_tax_code,
-        country,
-        city,
-        neighborhood: neighborhoodValue,
-        prep_time_minutes,
-        updated_at: new Date().toISOString(),
+        ...updatePayload,
+        country_code: country,
       })
       .eq("id", existingStore.id)
       .eq("owner_id", user.id)
 
     if (updateErr) {
-      const { error: fallbackErr } = await supabase
-        .from("stores")
-        .update({
-          name,
-          slug: uniqueSlug,
-          logo_url: logoValue,
-          description: descriptionValue,
-          country,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existingStore.id)
-        .eq("owner_id", user.id)
-      if (fallbackErr) {
+      if (isCountryCodeColumnMissing(updateErr)) {
+        const { error: retryErr } = await supabase
+          .from("stores")
+          .update(updatePayload)
+          .eq("id", existingStore.id)
+          .eq("owner_id", user.id)
+        if (retryErr) {
+          redirect(
+            `/profile/seller?error=${encodeURIComponent(retryErr.message)}`,
+          )
+        }
+      } else {
         redirect(
-          `/profile/seller?error=${encodeURIComponent(fallbackErr.message)}`,
+          `/profile/seller?error=${encodeURIComponent(updateErr.message)}`,
         )
       }
     }
@@ -522,303 +621,14 @@ export async function saveStoreProfile(formData: FormData) {
   revalidatePath("/dashboard")
   revalidatePath("/profile/seller")
   revalidatePath("/")
+  revalidatePath(`/store/${preservedSlug}`)
   redirect("/profile/seller?saved=1")
-}
-
-export async function submitShopkeeperOnboarding(formData: FormData) {
-  "use server"
-
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) {
-    redirect("/auth/login?next=/profile/seller")
-  }
-
-  const {
-    rawName: storeName,
-    rawLogoUrl,
-    rawBannerUrl,
-    rawDescription,
-    resolvedRubro,
-    rawCountry,
-    resolvedCity,
-    rawDepartmentCode,
-    rawMunicipalityCode,
-    rawNeighborhood,
-    prepTimeMinutes,
-  } = extractStoreFormFields(formData)
-
-  const address = String(formData.get("address") ?? "").trim()
-  const phone = String(formData.get("phone") ?? "").trim()
-  const payoutAddress = String(formData.get("payoutAddress") ?? "").trim()
-
-  // Location is validated on the server: for Colombia the municipality code
-  // must exist in the official snapshot and belong to the department.
-  const storeLocation = await resolveStoreLocation({
-    country: rawCountry,
-    city: resolvedCity,
-    departmentCode: rawDepartmentCode,
-    municipalityCode: rawMunicipalityCode,
-  })
-  if (!storeLocation.ok) {
-    redirect(`/profile/seller?error=${encodeURIComponent(storeLocation.error)}`)
-  }
-
-  const profileFieldsParsed = StoreProfileFormSchema.safeParse({
-    name: storeName,
-    logo_url: rawLogoUrl,
-    banner_url: rawBannerUrl,
-    description: rawDescription,
-    internal_tax_code: resolvedRubro.code,
-    country: rawCountry,
-    city: storeLocation.city,
-    neighborhood: rawNeighborhood,
-    prep_time_minutes: prepTimeMinutes,
-  })
-
-  if (!profileFieldsParsed.success) {
-    const issue =
-      profileFieldsParsed.error.issues[0]?.message ??
-      "Datos de perfil comercial inválidos"
-    redirect(`/profile/seller?error=${encodeURIComponent(issue)}`)
-  }
-
-  const {
-    internal_tax_code,
-    country,
-    logo_url,
-    banner_url,
-    description,
-    city,
-    neighborhood,
-    prep_time_minutes,
-  } = profileFieldsParsed.data
-  const category = String(
-    formData.get("category") ?? resolvedRubro.legacyCategory,
-  ).trim()
-
-  // 1. Validate Store Details
-  const storeParsed = ShopkeeperStoreSchema.safeParse({
-    storeName,
-    category,
-    address,
-    phone,
-    payoutAddress,
-  })
-
-  if (!storeParsed.success) {
-    const issue =
-      storeParsed.error.issues[0]?.message ?? "Datos del comercio inválidos"
-    redirect(`/profile/seller?error=${encodeURIComponent(issue)}`)
-  }
-
-  // 2. Extract and Validate Catalog Items (up to 3 items)
-  const items: Array<{
-    title: string
-    priceCents: number
-    currency: "COP"
-    priceUSDM: string
-    stock: number
-  }> = []
-
-  for (let i = 1; i <= 3; i++) {
-    const title = String(formData.get(`item_${i}_title`) ?? "").trim()
-    const priceCopRaw = parseFloat(
-      String(formData.get(`item_${i}_price_cop`) ?? "0"),
-    )
-    const priceUSDM = String(
-      formData.get(`item_${i}_price_USDM`) ?? "0.00",
-    ).trim()
-    const stock = parseInt(String(formData.get(`item_${i}_stock`) ?? "10"), 10)
-
-    if (title && priceCopRaw > 0) {
-      const itemParsed = CatalogItemSchema.safeParse({
-        title,
-        priceCents: Math.round(priceCopRaw * 100),
-        currency: "COP",
-        priceUSDM,
-        stock: Math.max(0, stock),
-      })
-
-      if (!itemParsed.success) {
-        const issue =
-          itemParsed.error.issues[0]?.message ?? "Error en producto"
-        redirect(
-          `/profile/seller?error=${encodeURIComponent(`Producto ${title}: ${issue}`)}`,
-        )
-      }
-
-      items.push({
-        title,
-        priceCents: Math.round(priceCopRaw * 100),
-        currency: "COP",
-        priceUSDM,
-        stock: Math.max(0, stock),
-      })
-    }
-  }
-
-  if (items.length === 0) {
-    redirect(
-      `/profile/seller?error=${encodeURIComponent("Debes registrar al menos 1 producto en el catálogo inicial.")}`,
-    )
-  }
-
-  // 3. Enforce strict role lock: only shopkeeper role may register a store
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single()
-
-  if (profile?.role !== "shopkeeper") {
-    redirect("/profile")
-  }
-
-  await supabase
-    .from("profiles")
-    .update({ primary_address: payoutAddress })
-    .eq("id", user.id)
-
-  // 4. Create or update store with unique slug (strictly scoped to owner_id = user.id)
-  const uniqueSlug = buildStoreSlug(storeName, user.id)
-  const logoValue = logo_url.length > 0 ? logo_url : null
-  const bannerValue = banner_url.length > 0 ? banner_url : null
-  const neighborhoodValue = neighborhood.length > 0 ? neighborhood : null
-  const descriptionText =
-    description.length > 0
-      ? description
-      : `${resolvedRubro.rubro} en ${neighborhoodValue ? `${neighborhoodValue}, ` : ""}${city}`
-
-  const { data: existingStore } = await supabase
-    .from("stores")
-    .select("id")
-    .eq("owner_id", user.id)
-    .maybeSingle()
-
-  let storeId = existingStore?.id
-
-  if (!storeId) {
-    const { data: newStore, error: storeErr } = await supabase
-      .from("stores")
-      .insert({
-        owner_id: user.id,
-        name: storeName,
-        slug: uniqueSlug,
-        logo_url: logoValue,
-        banner_url: bannerValue,
-        business_rubro: resolvedRubro.rubro,
-        internal_tax_code,
-        business_category: resolvedRubro.rubro,
-        ciiu_code: internal_tax_code,
-        country,
-        city,
-        neighborhood: neighborhoodValue,
-        prep_time_minutes,
-        description: descriptionText,
-        active: true,
-      })
-      .select("id")
-      .single()
-
-    if (storeErr || !newStore) {
-      const { data: fallbackStore, error: fallbackErr } = await supabase
-        .from("stores")
-        .insert({
-          owner_id: user.id,
-          name: storeName,
-          slug: uniqueSlug,
-          logo_url: logoValue,
-          country,
-          description: descriptionText,
-          active: true,
-        })
-        .select("id")
-        .single()
-
-      if (fallbackErr || !fallbackStore) {
-        redirect(
-          `/profile/seller?error=${encodeURIComponent(fallbackErr?.message ?? storeErr?.message ?? "Error al registrar el comercio")}`,
-        )
-      }
-      storeId = fallbackStore.id
-    } else {
-      storeId = newStore.id
-    }
-  } else {
-    const { error: updateErr } = await supabase
-      .from("stores")
-      .update({
-        name: storeName,
-        slug: uniqueSlug,
-        logo_url: logoValue,
-        banner_url: bannerValue,
-        business_rubro: resolvedRubro.rubro,
-        internal_tax_code,
-        business_category: resolvedRubro.rubro,
-        ciiu_code: internal_tax_code,
-        country,
-        city,
-        neighborhood: neighborhoodValue,
-        prep_time_minutes,
-        description: descriptionText,
-        active: true,
-      })
-      .eq("id", storeId)
-      .eq("owner_id", user.id)
-
-    if (updateErr) {
-      await supabase
-        .from("stores")
-        .update({
-          name: storeName,
-          slug: uniqueSlug,
-          logo_url: logoValue,
-          country,
-          description: descriptionText,
-          active: true,
-        })
-        .eq("id", storeId)
-        .eq("owner_id", user.id)
-    }
-  }
-
-  // 4b. DIVIPOLA codes: separate write that can never fail onboarding.
-  await writeStoreLocationCodes(supabase, user.id, storeLocation)
-
-  // 5. Batch insert initial catalog
-  const productRows = items.map((it) => ({
-    shopkeeper_id: user.id,
-    store_id: storeId,
-    title: it.title,
-    description: `Producto registrado en ${storeName}`,
-    price_cents: it.priceCents,
-    currency: "COP",
-    price_USDM: parseFloat(it.priceUSDM),
-    settle_token: "USDM",
-    stock: it.stock,
-    category,
-    active: true,
-    source: "native",
-  }))
-
-  const { error: prodErr } = await supabase.from("products").insert(productRows)
-  if (prodErr) {
-    redirect(`/profile/seller?error=${encodeURIComponent(prodErr.message)}`)
-  }
-
-  revalidatePath("/dashboard")
-  revalidatePath("/profile/seller")
-  revalidatePath("/")
-  redirect("/dashboard?onboarded=1")
 }
 
 export default async function SellerProfilePage({
   searchParams,
 }: {
-  searchParams?: Promise<{ error?: string; saved?: string }>
+  searchParams?: Promise<{ error?: string; saved?: string; onboarding?: string }>
 }) {
   const params = searchParams ? await searchParams : {}
   const errorMessage = params.error
@@ -854,7 +664,25 @@ export default async function SellerProfilePage({
     .select("id, title, stock, price_cents, active")
     .eq("shopkeeper_id", user.id)
 
-  const productCount = (myProducts ?? []).length
+  const activeProducts = (myProducts ?? []).flatMap((product) => {
+    if (!product.active) return []
+    return [
+      {
+        id: String(product.id),
+        title: String(product.title ?? ""),
+        priceCents: Number(product.price_cents ?? 0),
+        stock: Number(product.stock ?? 0),
+        active: true,
+      },
+    ]
+  })
+  const catalogProducts = (myProducts ?? []).map((product) => ({
+    id: String(product.id),
+    title: String(product.title ?? ""),
+    priceCents: Number(product.price_cents ?? 0),
+    stock: Number(product.stock ?? 0),
+    active: Boolean(product.active),
+  }))
 
   const storedTaxOrRubro =
     store?.internal_tax_code ??
@@ -862,13 +690,13 @@ export default async function SellerProfilePage({
     store?.business_rubro ??
     store?.business_category ??
     "4711"
-  const currentRubroOption = resolveRubroSelection(storedTaxOrRubro)
-  const defaultRubroCode: InternalTaxCode = currentRubroOption.code
+  const currentRubroOption = resolveSellerRubro(storedTaxOrRubro)
+  const defaultRubroCode: SellerInternalTaxCode = currentRubroOption.code
 
-  const defaultCountry =
-    store?.country && ["CO", "MX", "PE"].includes(store.country.toUpperCase())
-      ? store.country.toUpperCase()
-      : "CO"
+  const rawStoreCountry = (store?.country_code ?? store?.country ?? "CO").toUpperCase()
+  const defaultCountry = ["CO", "MX", "PE"].includes(rawStoreCountry)
+    ? rawStoreCountry
+    : "CO"
 
   // No default city: the inputs show a placeholder until the merchant chooses.
   const defaultCity: string = store?.city?.trim() ?? ""
@@ -885,10 +713,82 @@ export default async function SellerProfilePage({
   const displayRubroBadge =
     store?.business_rubro ??
     store?.business_category ??
-    currentRubroOption.rubro
+    currentRubroOption.label
 
-  // If user already has an active store with products, show live store overview + profile editor
-  if (store && productCount > 0) {
+  // One onboarding shell for every shopkeeper. Only completed registrations
+  // leave the flow; KYC/catalog state never switches to a different KYC modal.
+  const storeResumeCheck = SellerStoreStepSchema.safeParse({
+    storeName: store?.name ?? "",
+    internalTaxCode: defaultRubroCode,
+    countryCode: "CO",
+    departmentCode: store?.department_code ?? "",
+    municipalityCode: store?.municipality_code ?? "",
+    city: store?.city ?? "",
+    neighborhood: store?.neighborhood ?? "",
+    storeAddress: store?.store_address ?? "",
+    prepTimeMinutes: defaultPrepMinutes,
+    logoUrl: store?.logo_url ?? "",
+    bannerUrl: store?.banner_url ?? "",
+    description: store?.description ?? "",
+  })
+  const storeRecord = (store ?? null) as Record<string, unknown> | null
+  const kycStatus = store?.kyc_status ?? null
+  const normalizedKycStatus = kycStatus?.trim().toLowerCase() ?? ""
+  const kycVerified = normalizedKycStatus === "verified"
+  const rawOnboardingStage = readStoreTextColumn(storeRecord, "onboarding_stage")
+  const onboardingStage: StoreOnboardingStage =
+    rawOnboardingStage === "live" || kycVerified ? "live" : "staging"
+  const fiatSplitStatus =
+    readStoreTextColumn(storeRecord, "fiat_split_status") ?? "inactive"
+  const celoRailStatus =
+    readStoreTextColumn(storeRecord, "celo_rail_status") ?? "inactive"
+  const isLiveLite =
+    normalizedKycStatus === "pending_review" && onboardingStage === "live"
+
+  const flowComplete = Boolean(
+    store &&
+      (kycVerified ||
+        (storeResumeCheck.success && isLiveLite && activeProducts.length > 0)),
+  )
+  const autoOpenOnboarding =
+    (params.onboarding === "1" || Boolean(errorMessage)) && !flowComplete
+  const wizardMunicipality = await resolveStoredMunicipality("CO", store)
+  const kycResumeInfo: SellerKycResumeInfo =
+    store?.id && !flowComplete
+      ? await readStoreKycResumeInfo(supabase, String(store.id), user.id)
+      : {
+          actionRequiredFields: [],
+          personType: null,
+          documentType: null,
+          documentMasked: null,
+          splitEntityCode: null,
+          splitAccountType: null,
+          splitAccountMasked: null,
+          rutStoragePath: null,
+        }
+
+  // Completed registrations keep the profile editor. Every other state uses
+  // the exact same onboarding shell.
+  if (flowComplete && store) {
+    const visibilityStatus = resolveStoreVisibilityStatus(store.kyc_status, {
+      precheckApproved: onboardingStage === "live",
+    })
+    const isKycVerified = visibilityStatus.tone === "verified"
+    const hasCeloAddress = Boolean(
+      typeof profile.primary_address === "string" &&
+        profile.primary_address.trim().length > 0,
+    )
+    const fiatRailBadge = formatCompletedRailStatus(
+      fiatSplitStatus,
+      "fiat",
+      hasCeloAddress,
+    )
+    const celoRailBadge = formatCompletedRailStatus(
+      celoRailStatus,
+      "celo",
+      hasCeloAddress,
+    )
+
     return (
       <div className="min-h-svh bg-background">
         <SiteHeader />
@@ -903,27 +803,36 @@ export default async function SellerProfilePage({
               />
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                    Comercio Verificado · Celo 42220
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${visibilityBadgeClass(visibilityStatus.tone)}`}
+                  >
+                    {isKycVerified ? (
+                      <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
+                    ) : visibilityStatus.tone === "review" ? (
+                      <Clock aria-hidden="true" className="h-3.5 w-3.5" />
+                    ) : (
+                      <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
+                    )}
+                    {visibilityStatus.badgeLabel}
                   </span>
                   {displayRubroBadge && (
-                    <span className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-accent">
+                    <span className="inline-flex items-center rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-xs font-medium text-accent">
                       {displayRubroBadge}
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1 rounded border border-border/60 bg-muted/40 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                    <MapPin className="h-2.5 w-2.5 text-accent" />
+                  <span className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground">
+                    <MapPin className="h-3 w-3 text-accent" aria-hidden="true" />
                     {displayCity ? `${displayCity} · ${defaultCountry}` : defaultCountry}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded border border-border/60 bg-card px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-foreground">
-                    <Clock className="h-2.5 w-2.5 text-accent" />
+                  <span className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-card px-2.5 py-0.5 text-xs text-foreground">
+                    <Clock className="h-3 w-3 text-accent" aria-hidden="true" />
                     {formatPrepTimeBadge(store.prep_time_minutes)}
                   </span>
                 </div>
-                <h1 className="font-serif text-3xl font-medium tracking-tight text-foreground">
+                <h1 className="mt-1.5 font-serif text-3xl font-medium tracking-tight text-foreground">
                   {store.name}
                 </h1>
-                <p className="font-mono text-xs text-accent">
+                <p className="text-xs text-accent">
                   /store/{store.slug}
                 </p>
               </div>
@@ -952,6 +861,28 @@ export default async function SellerProfilePage({
           {savedSuccess && (
             <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 font-mono text-xs text-emerald-400">
               ✓ Perfil comercial actualizado correctamente.
+            </div>
+          )}
+
+          {isLiveLite && (
+            <div
+              role="status"
+              className="flex flex-col gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3.5 text-sm"
+            >
+              <p className="font-medium text-amber-200">
+                Catálogo activo · activación de cobros Split en curso
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Tu tienda ya es visible en LANARK mientras terminamos de activar
+                la dispersión automática en Colombia (
+                {fiatSplitStatus === "active"
+                  ? "Riel Fiat activo"
+                  : "activación pendiente"}
+                {celoRailStatus === "active"
+                  ? " · Riel Celo USDm activo"
+                  : ""}
+                ).
+              </p>
             </div>
           )}
 
@@ -998,9 +929,9 @@ export default async function SellerProfilePage({
                   defaultValue={defaultRubroCode}
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 >
-                  {RUBRO_OPTIONS.map((opt) => (
+                  {SELLER_RUBRO_OPTIONS.map((opt) => (
                     <option key={opt.code} value={opt.code}>
-                      {opt.rubro}
+                      {opt.label}
                     </option>
                   ))}
                 </select>
@@ -1037,7 +968,7 @@ export default async function SellerProfilePage({
                   defaultValue={String(defaultPrepMinutes)}
                   className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
                 >
-                  {PREP_TIME_OPTIONS.map((opt) => (
+                  {SELLER_PREP_TIME_OPTIONS.map((opt) => (
                     <option key={opt.minutes} value={String(opt.minutes)}>
                       {opt.label}
                     </option>
@@ -1086,39 +1017,71 @@ export default async function SellerProfilePage({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="flex flex-col gap-1 rounded-xl border border-border/60 bg-card/40 p-4">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Estado del Comercio
+              <span className="text-xs font-medium text-muted-foreground">
+                Estado del comercio
               </span>
-              <span className="inline-flex items-center gap-1 font-mono text-base font-bold text-emerald-400">
-                <CheckCircle2 className="h-4 w-4" /> Activo & Liquidando
-              </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
-                1% tarifa de protocolo (LanarkEscrow)
-              </span>
+              {visibilityStatus.isPubliclyVisible ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-base font-semibold text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Activo y visible
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    1% tarifa de plataforma LANARK
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-base font-semibold ${
+                      visibilityStatus.tone === "rejected"
+                        ? "text-destructive"
+                        : "text-amber-300"
+                    }`}
+                  >
+                    <ShieldAlert className="h-4 w-4" aria-hidden="true" /> {visibilityStatus.badgeLabel}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    Visibilidad pública pendiente de validación KYC
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex flex-col gap-1 rounded-xl border border-border/60 bg-card/40 p-4">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Catálogo Publicado
+              <span className="text-xs font-medium text-muted-foreground">
+                Catálogo publicado
               </span>
-              <span className="font-mono text-2xl font-bold text-foreground">
-                {productCount}
+              <span className="text-2xl font-semibold tabular-nums text-foreground">
+                {activeProducts.length}
               </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 Productos activos en catálogo
               </span>
             </div>
 
-            <div className="flex flex-col gap-1 rounded-xl border border-border/60 bg-card/40 p-4">
-              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                Billetera de Pago USDm
+            <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/40 p-4">
+              <span className="text-xs font-medium text-muted-foreground">
+                Rieles de cobro
               </span>
-              <span className="truncate font-mono text-xs font-bold text-foreground">
-                {profile.primary_address ?? "No configurada"}
-              </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
-                Celo Mainnet 42220
-              </span>
+              <div className="flex flex-col gap-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Riel Fiat Split (COP)</span>
+                  <span className={`font-medium ${fiatRailBadge.toneClass}`}>
+                    {fiatRailBadge.label}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Celo USDm</span>
+                  <span className={`font-medium ${celoRailBadge.toneClass}`}>
+                    {celoRailBadge.label}
+                  </span>
+                </div>
+                {hasCeloAddress && (
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {profile.primary_address}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1163,401 +1126,59 @@ export default async function SellerProfilePage({
     )
   }
 
-  const defaultPayout = profile.primary_address ?? ""
-
-  // 3-Step Merchant Onboarding Form
+  // One shell for new, incomplete, and KYC-pending shopkeepers.
   return (
     <div className="min-h-svh bg-background">
       <SiteHeader />
-      <main className="mx-auto max-w-4xl px-4 py-12">
-        {/* Onboarding Hero Banner */}
-        <div className="mb-10 flex flex-col items-center justify-between gap-6 rounded-3xl border border-border/80 bg-gradient-to-b from-card via-[#0F0F13] to-[#0A0A0C] p-8 text-center sm:flex-row sm:text-left">
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-center gap-2 font-mono text-[10px] uppercase tracking-[0.2em] text-accent sm:justify-start">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
-              Merchant Onboarding · Celo 42220
-            </div>
-            <h1 className="font-serif text-3xl font-medium tracking-tight text-foreground sm:text-4xl">
-              Registro de Comercio & Catálogo
-            </h1>
-            <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
-              Registra la identidad real de tu comercio, tu rubro comercial, ubicación y tiempos de entrega con liquidación garantizada en dólares digitales USDm.
-            </p>
-          </div>
-          <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border border-border/80 bg-card p-3 text-[#F5F5F5]">
-            <LanarkLogo size={40} className="text-[#F5F5F5]" />
-          </div>
-        </div>
-
-        {errorMessage && (
-          <div className="mb-6 rounded-xl border border-destructive/60 bg-destructive/10 p-4 font-mono text-xs text-destructive">
-            ⚠️ {errorMessage}
-          </div>
-        )}
-
+      <main className="mx-auto max-w-3xl px-4 py-8 sm:py-10">
         {savedSuccess && (
-          <div className="mb-6 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 font-mono text-xs text-emerald-400">
+          <p role="status" className="mb-6 text-sm text-emerald-400">
             ✓ Perfil comercial guardado correctamente.
-          </div>
+          </p>
         )}
 
-        <form action={submitShopkeeperOnboarding} className="flex flex-col gap-8">
-          {/* STEP 1: Store Brand, Human Rubro & Location */}
-          <section className="rounded-2xl border border-border/80 bg-card/60 p-6 backdrop-blur-md">
-            <div className="flex items-center gap-3 border-b border-border/60 pb-4">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/10 font-mono text-xs font-bold text-accent">
-                1
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-foreground">
-                  Identidad del Comercio, Rubro Comercial & Ubicación
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  Nombre visible para compradores locales, actividad de tu negocio, ciudad, barrio y tiempos de entrega
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-6 grid gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Nombre del Comercio *
-                </label>
-                <input
-                  type="text"
-                  name="storeName"
-                  required
-                  minLength={3}
-                  maxLength={60}
-                  defaultValue={store?.name ?? "Panadería Don Pedro Chapinero"}
-                  placeholder="Ej: Panadería Don Pedro, Café San Alberto"
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Rubro Comercial (¿A qué se dedica tu negocio?) *
-                </label>
-                <select
-                  name="business_rubro"
-                  required
-                  defaultValue={defaultRubroCode}
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  {RUBRO_OPTIONS.map((opt) => (
-                    <option key={opt.code} value={opt.code}>
-                      {opt.rubro}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <StoreLocationFields
-                defaultCountry={defaultCountry}
-                defaultMunicipality={defaultMunicipality}
-                defaultCity={defaultCity}
-                staticCities={MAIN_CITIES}
-              />
-
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Barrio / Sector
-                </label>
-                <input
-                  type="text"
-                  name="neighborhood"
-                  maxLength={80}
-                  defaultValue={defaultNeighborhood}
-                  placeholder="Ej: Chapinero, El Poblado, Usaquén"
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Tiempo estimado de preparación/entrega *
-                </label>
-                <select
-                  name="prep_time_minutes"
-                  required
-                  defaultValue={String(defaultPrepMinutes)}
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                >
-                  {PREP_TIME_OPTIONS.map((opt) => (
-                    <option key={opt.minutes} value={String(opt.minutes)}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <StoreLogoField
-                kind="logo"
-                fieldName="logo_url"
-                storeName={store?.name ?? "Tu Comercio"}
-                initialValue={store?.logo_url ?? ""}
-                label="Logo real del comercio (opcional, PNG/JPG/WebP)"
-              />
-
-              <StoreLogoField
-                kind="banner"
-                fieldName="banner_url"
-                storeName={store?.name ?? "Tu Comercio"}
-                initialValue={store?.banner_url ?? ""}
-                label="Portada de tienda (opcional, PNG/JPG/WebP)"
-                placeholder="https://tu-cdn.com/portada.jpg o sube una imagen"
-              />
-
-              <div className="flex flex-col gap-1.5 sm:col-span-2">
-                <label className="font-mono text-xs text-foreground">
-                  Descripción breve del comercio (opcional)
-                </label>
-                <textarea
-                  name="description"
-                  rows={2}
-                  maxLength={400}
-                  defaultValue={store?.description ?? ""}
-                  placeholder="Ej: Hardware, accesorios y soporte técnico con despacho el mismo día."
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Dirección Física de Despacho *
-                </label>
-                <input
-                  type="text"
-                  name="address"
-                  required
-                  minLength={5}
-                  maxLength={150}
-                  placeholder="Dirección para mensajería y entrega local"
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5 sm:col-span-2">
-                <label className="font-mono text-xs text-foreground">
-                  Teléfono Móvil (+57 Colombia) *
-                </label>
-                <input
-                  type="tel"
-                  name="phone"
-                  required
-                  placeholder="+573108889900 o 3108889900"
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* STEP 2: Store Catalog & Dual COP / USDm Pricing */}
-          <section className="rounded-2xl border border-border/80 bg-card/60 p-6 backdrop-blur-md">
-            <div className="flex items-center gap-3 border-b border-border/60 pb-4">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/10 font-mono text-xs font-bold text-accent">
-                2
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-foreground">
-                  Catálogo Inicial & Precios en COP y USDm
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  Tú defines el precio publicado de cada producto.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-col gap-4">
-              {/* Product 1 */}
-              <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
-                <div className="grid gap-4 sm:grid-cols-4">
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Producto 1: Título
-                    </label>
-                    <input
-                      type="text"
-                      name="item_1_title"
-                      required
-                      defaultValue="Café de Origen Huila 500g"
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 text-xs text-foreground"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Precio COP ($)
-                    </label>
-                    <input
-                      type="number"
-                      name="item_1_price_cop"
-                      required
-                      defaultValue={18000}
-                      step={500}
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 font-mono text-xs text-foreground"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Equivalente USDm (Celo)
-                    </label>
-                    <input
-                      type="text"
-                      name="item_1_price_USDM"
-                      required
-                      defaultValue="4.50"
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 font-mono text-xs text-accent"
-                    />
-                  </div>
-                </div>
-                <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-                  <span>Stock inicial: 25 unidades</span>
-                  <input type="hidden" name="item_1_stock" value="25" />
-                </div>
-              </div>
-
-              {/* Product 2 */}
-              <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
-                <div className="grid gap-4 sm:grid-cols-4">
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Producto 2: Título
-                    </label>
-                    <input
-                      type="text"
-                      name="item_2_title"
-                      required
-                      defaultValue="Arepas de Choclo Tradicionales x5"
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 text-xs text-foreground"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Precio COP ($)
-                    </label>
-                    <input
-                      type="number"
-                      name="item_2_price_cop"
-                      required
-                      defaultValue={12000}
-                      step={500}
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 font-mono text-xs text-foreground"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Equivalente USDm (Celo)
-                    </label>
-                    <input
-                      type="text"
-                      name="item_2_price_USDM"
-                      required
-                      defaultValue="3.00"
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 font-mono text-xs text-accent"
-                    />
-                  </div>
-                </div>
-                <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-                  <span>Stock inicial: 40 unidades</span>
-                  <input type="hidden" name="item_2_stock" value="40" />
-                </div>
-              </div>
-
-              {/* Product 3 */}
-              <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
-                <div className="grid gap-4 sm:grid-cols-4">
-                  <div className="flex flex-col gap-1 sm:col-span-2">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Producto 3: Título
-                    </label>
-                    <input
-                      type="text"
-                      name="item_3_title"
-                      required
-                      defaultValue="Panela Pulverizada Orgánica 1kg"
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 text-xs text-foreground"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Precio COP ($)
-                    </label>
-                    <input
-                      type="number"
-                      name="item_3_price_cop"
-                      required
-                      defaultValue={8000}
-                      step={500}
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 font-mono text-xs text-foreground"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-mono text-[11px] text-muted-foreground">
-                      Equivalente USDm (Celo)
-                    </label>
-                    <input
-                      type="text"
-                      name="item_3_price_USDM"
-                      required
-                      defaultValue="2.00"
-                      className="rounded-md border border-border/80 bg-background px-3 py-1.5 font-mono text-xs text-accent"
-                    />
-                  </div>
-                </div>
-                <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-                  <span>Stock inicial: 30 unidades</span>
-                  <input type="hidden" name="item_3_stock" value="30" />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* STEP 3: Celo Payout Address */}
-          <section className="rounded-2xl border border-border/80 bg-card/60 p-6 backdrop-blur-md">
-            <div className="flex items-center gap-3 border-b border-border/60 pb-4">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/10 font-mono text-xs font-bold text-accent">
-                3
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-foreground">
-                  Billetera de Pago Celo USDm
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  Dirección EVM en Celo Mainnet donde recibirás las liquidaciones de tus ventas
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-col gap-3">
-              <div className="flex flex-col gap-1.5">
-                <label className="font-mono text-xs text-foreground">
-                  Dirección EVM Celo (0x... 40 caracteres) *
-                </label>
-                <input
-                  type="text"
-                  name="payoutAddress"
-                  required
-                  defaultValue={defaultPayout}
-                  placeholder="0x..."
-                  className="rounded-lg border border-border/80 bg-background px-3 py-2 font-mono text-xs text-accent focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </div>
-
-              <div className="flex items-start gap-2 rounded-xl border border-accent/30 bg-accent/5 p-3 text-xs text-muted-foreground">
-                <ShieldCheck className="h-4 w-4 shrink-0 text-accent mt-0.5" />
-                <p>
-                  <strong className="text-foreground">Liquidación On-Chain Sin Custodia:</strong> Cada compra se deposita en el contrato inteligente LanarkEscrow y se libera automáticamente a tu billetera al completarse la entrega. Cero retenciones bancarias.
-                </p>
-              </div>
-            </div>
-          </section>
-
-          <Button type="submit" size="lg" className="h-12 w-full gap-2 text-sm font-semibold">
-            <Zap className="h-4 w-4" />
-            Activar Comercio & Publicar Catálogo →
-          </Button>
-        </form>
+        <SellerOnboardingWizard
+          initialPayoutAddress={profile.primary_address ?? ""}
+          initialLegalFullName={profile.display_name ?? ""}
+          initialContactPhone={store?.contact_phone ?? profile.phone ?? ""}
+          initialPersonType={kycResumeInfo.personType}
+          initialDocumentType={kycResumeInfo.documentType}
+          initialSplitEntityCode={kycResumeInfo.splitEntityCode}
+          initialSplitAccountType={kycResumeInfo.splitAccountType}
+          initialRutStoragePath={kycResumeInfo.rutStoragePath}
+          existingDocumentMasked={kycResumeInfo.documentMasked}
+          existingSplitAccountMasked={kycResumeInfo.splitAccountMasked}
+          initialStore={
+            store
+              ? {
+                  storeName: store.name ?? "",
+                  internalTaxCode:
+                    store.internal_tax_code ??
+                    store.ciiu_code ??
+                    store.business_rubro ??
+                    store.business_category ??
+                    null,
+                  departmentCode: store.department_code ?? "",
+                  municipalityCode: store.municipality_code ?? "",
+                  city: store.city ?? "",
+                  neighborhood: store.neighborhood ?? "",
+                  storeAddress: store.store_address ?? "",
+                  prepTimeMinutes: store.prep_time_minutes ?? 30,
+                  logoUrl: store.logo_url ?? "",
+                  bannerUrl: store.banner_url ?? "",
+                  description: store.description ?? "",
+                }
+              : null
+          }
+          initialMunicipality={wizardMunicipality}
+          initialError={errorMessage ?? null}
+          autoOpen={autoOpenOnboarding}
+          currentKycStatus={kycStatus}
+          onboardingStage={onboardingStage}
+          actionRequiredFields={kycResumeInfo.actionRequiredFields}
+          existingProducts={catalogProducts}
+          storeId={store?.id ?? undefined}
+        />
       </main>
     </div>
   )

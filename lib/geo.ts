@@ -125,3 +125,57 @@ export function getRequestRegion(
     confidence: city ? "guess" : "none",
   }
 }
+
+function foldGeoCityName(raw: string): string {
+  return raw
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+/**
+ * Resolves the Home discovery region to Colombia whenever edge headers come
+ * from outside Colombia (e.g. a US server/proxy IP) or lack a city. Preserves
+ * any genuine Colombian IP city untouched while keeping `isDefaultFallback: true`
+ * so the picker displays Colombia cleanly instead of claiming an unverified city.
+ */
+export function resolveColombiaHomeRegion(
+  raw: RequestRegion,
+  activeCities?: readonly string[],
+): RequestRegion {
+  if (raw.country === "CO" && !raw.isDefaultFallback) {
+    return raw
+  }
+
+  let hasBogota = false
+  let hasSoacha = false
+
+  if (Array.isArray(activeCities)) {
+    for (const candidate of activeCities) {
+      if (typeof candidate !== "string") continue
+      const folded = foldGeoCityName(candidate)
+      if (!folded) continue
+      if (folded === "soacha") {
+        hasSoacha = true
+      } else if (folded === "bogota" || folded.startsWith("bogota ")) {
+        hasBogota = true
+      }
+    }
+  }
+
+  const defaultCity = REGION_CITIES.CO[0] ?? "Bogotá D.C."
+  const preferredCity = hasSoacha && !hasBogota ? "Soacha" : defaultCity
+
+  return {
+    country: "CO",
+    city: preferredCity,
+    label: `${preferredCity}, CO`,
+    isDefaultFallback: true,
+    source: "default",
+    confidence: "none",
+  }
+}
