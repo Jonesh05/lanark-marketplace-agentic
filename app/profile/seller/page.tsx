@@ -746,9 +746,7 @@ export default async function SellerProfilePage({
     normalizedKycStatus === "pending_review" && onboardingStage === "live"
 
   const flowComplete = Boolean(
-    store &&
-      (kycVerified ||
-        (storeResumeCheck.success && isLiveLite && activeProducts.length > 0)),
+    store && (kycVerified || (storeResumeCheck.success && isLiveLite)),
   )
   const autoOpenOnboarding =
     (params.onboarding === "1" || Boolean(errorMessage)) && !flowComplete
@@ -867,19 +865,19 @@ export default async function SellerProfilePage({
           {isLiveLite && (
             <div
               role="status"
-              className="flex flex-col gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3.5 text-sm"
+              className="flex flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3.5 text-sm"
             >
-              <p className="font-medium text-amber-200">
-                Catálogo activo · activación de cobros Split en curso
+              <p className="font-medium text-foreground">
+                Comercio activo · activación de pagos en curso
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Tu tienda ya es visible en LANARK mientras terminamos de activar
-                la dispersión automática en Colombia (
+                Tu tienda ya está activa en LANARK mientras terminamos de
+                habilitar tus pagos en Colombia (
                 {fiatSplitStatus === "active"
-                  ? "Riel Fiat activo"
+                  ? "Pagos en pesos activos"
                   : "activación pendiente"}
                 {celoRailStatus === "active"
-                  ? " · Riel Celo USDm activo"
+                  ? " · Pagos digitales activos"
                   : ""}
                 ).
               </p>
@@ -1041,7 +1039,7 @@ export default async function SellerProfilePage({
                     <ShieldAlert className="h-4 w-4" aria-hidden="true" /> {visibilityStatus.badgeLabel}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    Visibilidad pública pendiente de validación KYC
+                    Visibilidad pública pendiente de validación
                   </span>
                 </>
               )}
@@ -1061,17 +1059,17 @@ export default async function SellerProfilePage({
 
             <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/40 p-4">
               <span className="text-xs font-medium text-muted-foreground">
-                Rieles de cobro
+                Pagos y cobros
               </span>
               <div className="flex flex-col gap-1.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Riel Fiat Split (COP)</span>
+                  <span className="text-muted-foreground">Pagos en pesos</span>
                   <span className={`font-medium ${fiatRailBadge.toneClass}`}>
                     {fiatRailBadge.label}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Celo USDm</span>
+                  <span className="text-muted-foreground">Pagos digitales</span>
                   <span className={`font-medium ${celoRailBadge.toneClass}`}>
                     {celoRailBadge.label}
                   </span>

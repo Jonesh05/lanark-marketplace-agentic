@@ -21,7 +21,7 @@ describe("Seller onboarding modal", () => {
     assert.match(source, /listing:\s*hasExistingProducts/)
   })
 
-  it("uses a single responsive dialog with four linear steps", () => {
+  it("uses a single responsive dialog with streamlined 2-step input and completion flow", () => {
     const source = read(wizardPath)
     const fields = read("components/seller/onboarding/form-fields.tsx")
 
@@ -31,15 +31,15 @@ describe("Seller onboarding modal", () => {
     assert.match(source, /safe-area-inset-bottom/)
     assert.match(source, /STEP_META\[1\]\.title/)
     assert.match(source, /STEP_META\[2\]\.title/)
-    assert.match(source, /STEP_META\[3\]\.title/)
-    assert.match(source, /STEP_META\[4\]\.title/)
+    assert.match(source, /mode:\s*"defer"/)
     assert.doesNotMatch(source, /Paso \{step\} de 6|step === 5|step === 6/)
-    assert.doesNotMatch(source, /CreationWave|font-mono|uppercase/)
-    assert.doesNotMatch(fields, /rounded-md border|focus-visible:ring-2|rounded-none/)
+    assert.doesNotMatch(source, /CreationWave|font-mono|uppercase|ArrowRight|ArrowLeft/)
+    assert.doesNotMatch(fields, /rounded-md border|focus-visible:ring-2|rounded-none|peer sr-only/)
     assert.match(fields, /rounded-xl border border-border\/60/)
+    assert.match(fields, /role="checkbox"/)
   })
 
-  it("wires canonical Simple KYC, DIAN DV, private RUT upload, Split payout, Mandate, and optional Celo", () => {
+  it("wires canonical Simple KYC, DIAN DV, private RUT upload, Split payout, readable Mandate/Ley 1581, and optional Celo without jargon", () => {
     const kycFields = read("components/seller/onboarding/kyc-fields.tsx")
 
     assert.match(kycFields, /personType/)
@@ -47,25 +47,28 @@ describe("Seller onboarding modal", () => {
     assert.match(kycFields, /Persona jurídica/)
     assert.match(kycFields, /computeDianVerificationDigit/)
     assert.match(kycFields, /\/api\/merchant\/kyc\/documents/)
+    assert.match(kycFields, /RUT cargado/)
     assert.match(kycFields, /Nequi/)
     assert.match(kycFields, /Daviplata/)
     assert.match(kycFields, /Otro banco/)
     assert.match(kycFields, /doesSplitHolderMatchKyc/)
     assert.match(kycFields, /acceptMandateContract/)
-    assert.match(kycFields, /Agregar billetera Celo USDm/)
+    assert.match(kycFields, /Leer contrato/)
+    assert.match(kycFields, /Leer política/)
+    assert.match(kycFields, /Pagos digitales en Celo/)
     assert.match(kycFields, /aria-expanded=\{celoOpen\}/)
+    assert.doesNotMatch(kycFields, /bg-emerald-500\/10|bg-amber-500\/10|bg-destructive\/10|bg-accent\/10/)
   })
 
-  it("supports directional slides, touch swipe, store-scoped categories, $50 COP rounding, and Step 4 action plan", () => {
+  it("supports directional slides, touch swipe, and completion action plan without tinted clutter", () => {
     const source = read(wizardPath)
 
     assert.match(source, /onboarding-slide-forward/)
     assert.match(source, /onboarding-slide-backward/)
     assert.match(source, /onTouchStart=\{handleTouchStart\}/)
     assert.match(source, /onTouchEnd=\{handleTouchEnd\}/)
-    assert.match(source, /getStoreCategoriesForRubro/)
-    assert.match(source, /roundUpCopToStep/)
     assert.match(source, /result\.agentActionPlan/)
+    assert.doesNotMatch(source, /bg-emerald-500\/10|bg-amber-500\/10|bg-destructive\/10|bg-accent\/10/)
   })
 
   it("gives Bitzee a visible mechanical companion and result assembly", () => {
@@ -106,7 +109,7 @@ describe("Seller onboarding modal", () => {
     assert.match(source, /const flowComplete = Boolean\(\s*store &&\s*\(kycVerified \|\|/)
   })
 
-  it("keeps price input in whole COP pesos and KYC PII out of storage", () => {
+  it("keeps KYC PII out of browser storage while preserving session idempotency key", () => {
     const wizard = read(wizardPath)
     const sellerFiles = [
       wizard,
@@ -114,7 +117,6 @@ describe("Seller onboarding modal", () => {
       read("components/seller/onboarding/kyc-fields.tsx"),
     ].join("\n")
 
-    assert.match(wizard, /priceCop: event\.target\.value\.replace\(\/\\D\/g, ""\)/)
     assert.match(wizard, /sessionStorage\.setItem\(IDEMPOTENCY_STORAGE_KEY/)
     assert.doesNotMatch(sellerFiles, /localStorage|JSON\.stringify\(kyc\)/)
   })

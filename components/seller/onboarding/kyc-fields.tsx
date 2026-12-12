@@ -1,16 +1,7 @@
 "use client"
 
 import * as React from "react"
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  FileText,
-  Loader2,
-  ShieldCheck,
-  Upload,
-  Wallet,
-} from "lucide-react"
+import { Check, ChevronDown, Loader2, Upload } from "lucide-react"
 import {
   SIMPLE_KYC_DOCUMENT_TYPES,
   SPLIT_PAYOUT_ENTITIES,
@@ -110,7 +101,7 @@ export function createInitialKycValues(
     legalFullName,
     contactPhone: options.contactPhone ?? "",
     rutStoragePath: initialRutPath,
-    rutFileName: initialRutPath ? "RUT cargado (PDF)" : "",
+    rutFileName: initialRutPath ? "rut.pdf" : "",
     splitEntityCode,
     splitAccountType,
     splitAccountNumber: "",
@@ -148,7 +139,7 @@ const PERSON_TYPE_OPTIONS: readonly SegmentedPillOption<SimpleKycPersonType>[] =
     { value: "juridica", label: "Persona jurídica" },
   ] as const
 
-const TOP_SPLIT_ENTITIES: readonly {
+const TOP_PAYOUT_ENTITIES: readonly {
   readonly code: SplitPayoutEntityCode
   readonly label: string
 }[] = [
@@ -158,13 +149,14 @@ const TOP_SPLIT_ENTITIES: readonly {
   { code: "1007", label: "Bancolombia" },
 ] as const
 
-const TOP_SPLIT_ENTITY_CODES: ReadonlySet<string> = new Set(
-  TOP_SPLIT_ENTITIES.map((entry) => entry.code),
+const TOP_PAYOUT_ENTITY_CODES: ReadonlySet<string> = new Set(
+  TOP_PAYOUT_ENTITIES.map((entry) => entry.code),
 )
 
-const FIRST_OTHER_SPLIT_ENTITY_CODE: SplitPayoutEntityCode =
-  SPLIT_PAYOUT_ENTITIES.find((entity) => !TOP_SPLIT_ENTITY_CODES.has(entity.code))
-    ?.code ?? "1001"
+const FIRST_OTHER_PAYOUT_ENTITY_CODE: SplitPayoutEntityCode =
+  SPLIT_PAYOUT_ENTITIES.find(
+    (entity) => !TOP_PAYOUT_ENTITY_CODES.has(entity.code),
+  )?.code ?? "1001"
 
 const BANK_ACCOUNT_TYPE_OPTIONS: readonly SegmentedPillOption<
   "ahorros" | "corriente"
@@ -469,7 +461,7 @@ export function KycIdentityFields({
       ])
       if (!returnedPath || !isValidOnboardingRutPath(returnedPath)) {
         setRutUploadError(
-          "El servidor no devolvió una referencia válida del RUT. Intenta subirlo otra vez.",
+          "No pudimos confirmar el archivo del RUT. Intenta subirlo otra vez.",
         )
         return
       }
@@ -497,31 +489,29 @@ export function KycIdentityFields({
   const showDocumentMaskedHint =
     Boolean(trimmedDocumentMasked) && value.documentNumber.trim().length === 0
 
-  const dvBadge = dianState.expectedDv ? (
+  const dvAccessory = dianState.expectedDv ? (
     dianState.mismatch ? (
-      <span className="inline-flex items-center gap-1 rounded-full border border-destructive/60 bg-destructive/10 px-2.5 py-0.5 text-xs font-medium text-destructive">
+      <span className="text-xs text-destructive">
         DV esperado: {dianState.expectedDv}
       </span>
     ) : dianState.canAppendNitDv ? (
-      <button
-        type="button"
-        onClick={() =>
-          onChange({
-            documentNumber: `${dianState.baseDigits}-${dianState.expectedDv}`,
-          })
-        }
-        className="inline-flex min-h-10 items-center gap-1 rounded-full border border-accent/60 bg-accent/15 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/25 focus-visible:outline-none focus-visible:border-accent"
-      >
-        DV DIAN: {dianState.expectedDv} · Aplicar
-      </button>
-    ) : dianState.isValid ? (
-      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-        DV DIAN: {dianState.expectedDv}
+      <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+        <span>DV: {dianState.expectedDv}</span>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({
+              documentNumber: `${dianState.baseDigits}-${dianState.expectedDv}`,
+            })
+          }
+          className="font-medium text-foreground underline decoration-white/30 underline-offset-4 transition-colors hover:decoration-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
+        >
+          Agregar -{dianState.expectedDv}
+        </button>
       </span>
     ) : (
-      <span className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-secondary/50 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-        DV DIAN: {dianState.expectedDv}
+      <span className="text-xs text-muted-foreground">
+        DV: {dianState.expectedDv}
       </span>
     )
   ) : null
@@ -554,7 +544,7 @@ export function KycIdentityFields({
         attention={isFieldFlagged(actionRequiredFields, ["documentType"])}
         hint={
           value.personType === "juridica"
-            ? "Persona jurídica opera con NIT y dígito de verificación DIAN."
+            ? "Persona jurídica requiere NIT con dígito de verificación."
             : undefined
         }
         onChange={(nextDocType) => onChange({ documentType: nextDocType })}
@@ -572,10 +562,10 @@ export function KycIdentityFields({
         attention={docFlagged}
         attentionNote={
           trimmedDocumentMasked
-            ? `En expediente: ${trimmedDocumentMasked} — reingresa el número para revalidar.`
-            : "Verifica tu número de documento y dígito de verificación DIAN."
+            ? `Registrado anteriormente: ${trimmedDocumentMasked} — vuelve a escribirlo para confirmar.`
+            : "Verifica tu número de documento y dígito de verificación."
         }
-        labelAccessory={dvBadge}
+        labelAccessory={dvAccessory}
         onChange={(event) => onChange({ documentNumber: event.target.value })}
         autoComplete="off"
         spellCheck={false}
@@ -588,11 +578,11 @@ export function KycIdentityFields({
         placeholder={documentPlaceholder}
         hint={
           showDocumentMaskedHint
-            ? `En expediente: ${trimmedDocumentMasked} — reingresa el número para revalidar.`
+            ? `Registrado anteriormente: ${trimmedDocumentMasked} — vuelve a escribirlo para confirmar.`
             : value.documentType === "NIT"
-              ? "Calculamos el dígito de verificación DIAN en tiempo real mientras escribes."
+              ? "Calculamos el dígito de verificación DIAN mientras escribes."
               : value.documentType === "CC"
-                ? "Sin puntos ni espacios. Calculamos tu DV DIAN automáticamente."
+                ? "Sin puntos ni espacios."
                 : "Tal como aparece en tu documento vigente."
         }
       />
@@ -629,17 +619,9 @@ export function KycIdentityFields({
       />
 
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <label htmlFor={rutId} className={LABEL_CLASS}>
-            RUT vigente (PDF)
-          </label>
-          {hasUploadedRut ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Cargado
-            </span>
-          ) : null}
-        </div>
+        <label htmlFor={rutId} className={LABEL_CLASS}>
+          RUT vigente (PDF)
+        </label>
 
         <input
           ref={fileInputRef}
@@ -657,33 +639,33 @@ export function KycIdentityFields({
         {hasUploadedRut ? (
           <div
             className={cn(
-              "flex min-h-14 items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors",
-              rutFlagged
-                ? "border-amber-400/70 bg-amber-500/5"
-                : "border-emerald-500/40 bg-emerald-500/10",
+              "flex min-h-12 items-center justify-between gap-3 rounded-xl border bg-white/[0.025] px-3.5 py-2.5 transition-colors",
+              rutFlagged ? "border-white/30" : "border-white/[0.08]",
             )}
           >
             <div className="flex min-w-0 items-center gap-2.5">
-              <FileText
-                className="h-5 w-5 shrink-0 text-emerald-300"
+              <span
                 aria-hidden="true"
-              />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {value.rutFileName || "RUT cargado (PDF)"}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Guardado en bóveda privada · acceso temporal cifrado
-                </p>
-              </div>
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground"
+              >
+                <Check className="h-2.5 w-2.5 stroke-[3]" />
+              </span>
+              <span className="shrink-0 text-sm font-medium text-foreground">
+                RUT cargado
+              </span>
+              {value.rutFileName ? (
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                  {value.rutFileName}
+                </span>
+              ) : null}
             </div>
             <button
               type="button"
               disabled={rutUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-border/70 bg-card/70 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-accent/70 disabled:opacity-50"
+              className="inline-flex min-h-9 shrink-0 items-center px-1 text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40 disabled:opacity-50"
             >
-              {rutUploading ? "Subiendo…" : "Cambiar PDF"}
+              {rutUploading ? "Subiendo…" : "Cambiar"}
             </button>
           </div>
         ) : (
@@ -692,38 +674,37 @@ export function KycIdentityFields({
             disabled={rutUploading}
             onClick={() => fileInputRef.current?.click()}
             className={cn(
-              "flex min-h-20 w-full items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:border-accent/80",
+              "flex min-h-14 w-full items-center justify-between gap-3 rounded-xl border border-dashed bg-white/[0.02] px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:border-white/35",
               rutError
-                ? "border-destructive/75 bg-destructive/5"
+                ? "border-destructive/60"
                 : rutFlagged
-                  ? "border-amber-400/70 bg-amber-500/5"
-                  : "border-border/70 bg-card/45 hover:border-accent/60 hover:bg-card/70",
+                  ? "border-white/30 hover:border-white/45"
+                  : "border-white/[0.14] hover:border-white/30",
               rutUploading && "cursor-wait opacity-75",
             )}
           >
             <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-secondary/70 text-accent">
-                {rutUploading ? (
-                  <Loader2
-                    className="h-5 w-5 animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Upload className="h-5 w-5" aria-hidden="true" />
-                )}
-              </span>
+              {rutUploading ? (
+                <Loader2
+                  className="h-4 w-4 shrink-0 animate-spin text-muted-foreground"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Upload
+                  className="h-4 w-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
               <div className="min-w-0">
                 <p className="text-sm font-medium text-foreground">
-                  {rutUploading
-                    ? "Subiendo tu RUT en PDF…"
-                    : "Subir RUT en PDF"}
+                  {rutUploading ? "Subiendo tu RUT…" : "Subir RUT en PDF"}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  PDF de la DIAN · máximo 5 MB
+                  Archivo PDF de la DIAN · máximo 5 MB
                 </p>
               </div>
             </div>
-            <span className="shrink-0 rounded-full border border-border/70 bg-background/60 px-3 py-1 text-xs font-medium text-foreground">
+            <span className="shrink-0 text-xs font-medium text-muted-foreground">
               Elegir
             </span>
           </button>
@@ -737,14 +718,28 @@ export function KycIdentityFields({
           </p>
         ) : (
           <p className={HINT_CLASS}>
-            Se almacena en un bucket privado cifrado para habilitar dispersiones
-            en Colombia.
+            Tu documento se guarda de forma privada y cifrada.
           </p>
         )}
       </div>
     </div>
   )
 }
+
+type LegalDocumentKind = "mandate" | "privacy"
+
+const MANDATE_CONTRACT_PARAGRAPHS: readonly string[] = [
+  "Intermediación y pagos: Al aceptar este mandato, autorizas a LANARK a recibir el dinero de tus ventas a través de medios electrónicos autorizados en Colombia y transferirlo directamente a la cuenta bancaria o billetera digital registrada a tu nombre.",
+  "Tarifa clara y sin recargos ocultos: Sobre cada venta confirmada se descuenta únicamente el 1% de plataforma LANARK más la tarifa vigente de la pasarela de pagos. Tus compradores nunca pagan recargos ocultos sobre el precio que publicas.",
+  "Responsabilidad del comercio: Mantienes el control total sobre tus productos, precios, disponibilidad, facturación o documento equivalente, entregas y garantías frente a tus clientes conforme a la normativa colombiana.",
+  "Validez electrónica: Esta aceptación queda registrada electrónicamente con fecha, hora y dirección IP de origen, con plena validez jurídica bajo la Ley 527 de 1999.",
+] as const
+
+const PRIVACY_POLICY_PARAGRAPHS: readonly string[] = [
+  "Finalidad exclusiva: Los datos de identidad, contacto, RUT y cuenta bancaria que registras se usan únicamente para validar tu comercio, prevenir suplantación, cumplir obligaciones legales y enviarte tus pagos.",
+  "Resguardo privado y cifrado: Tus documentos y datos financieros se guardan de forma privada, cifrada y con acceso restringido. Nunca se muestran en tu tienda pública ni se comparten con terceros ajenos a la operación de pagos.",
+  "Tus derechos (Ley 1581 de 2012): Puedes consultar, actualizar, rectificar o solicitar la supresión de tus datos personales, o revocar esta autorización cuando no exista un deber legal o contractual vigente, desde tu cuenta o los canales de soporte de LANARK.",
+] as const
 
 export function KycContactFields({
   value,
@@ -757,13 +752,16 @@ export function KycContactFields({
   onMilestonePulse,
 }: KycFieldGroupProps): React.JSX.Element {
   const errorFor = useKycError(errors, errorPrefix)
-  const lastSplitMatchRef = React.useRef(false)
+  const lastPayoutReadyRef = React.useRef(false)
 
   const celoHasError = Boolean(errorFor("payoutAddress"))
   const celoFlagged = isFieldFlagged(actionRequiredFields, ["payoutAddress"])
   const [celoOpen, setCeloOpen] = React.useState(
     () =>
       value.payoutAddress.trim().length > 0 || celoHasError || celoFlagged,
+  )
+  const [readingDoc, setReadingDoc] = React.useState<LegalDocumentKind | null>(
+    null,
   )
 
   React.useEffect(() => {
@@ -774,9 +772,9 @@ export function KycContactFields({
 
   const selectedEntity = findSplitPayoutEntity(value.splitEntityCode)
   const isDigitalWallet = selectedEntity?.isDigitalWallet ?? true
-  const isCustomEntity = !TOP_SPLIT_ENTITY_CODES.has(value.splitEntityCode)
+  const isCustomEntity = !TOP_PAYOUT_ENTITY_CODES.has(value.splitEntityCode)
 
-  const holderMatchesKyc = doesSplitHolderMatchKyc(
+  const holderMatchesIdentity = doesSplitHolderMatchKyc(
     value.legalFullName,
     value.splitAccountHolderName,
   )
@@ -789,15 +787,15 @@ export function KycContactFields({
     const accountLooksReady = isDigitalWallet
       ? /^3\d{9}$/.test(accountDigits)
       : /^\d{6,20}$/.test(accountDigits)
-    const ready = holderMatchesKyc && accountLooksReady
-    if (ready && !lastSplitMatchRef.current) {
-      lastSplitMatchRef.current = true
-      onMilestonePulse?.("split-holder-ok")
+    const ready = holderMatchesIdentity && accountLooksReady
+    if (ready && !lastPayoutReadyRef.current) {
+      lastPayoutReadyRef.current = true
+      onMilestonePulse?.("payout-holder-ok")
     } else if (!ready) {
-      lastSplitMatchRef.current = false
+      lastPayoutReadyRef.current = false
     }
   }, [
-    holderMatchesKyc,
+    holderMatchesIdentity,
     value.splitAccountNumber,
     isDigitalWallet,
     onMilestonePulse,
@@ -825,15 +823,15 @@ export function KycContactFields({
     })
   }
 
-  const splitEntityFlagged = isFieldFlagged(actionRequiredFields, [
+  const payoutEntityFlagged = isFieldFlagged(actionRequiredFields, [
     "splitPayout",
     "splitPayout.entityCode",
   ])
-  const splitNumberFlagged = isFieldFlagged(actionRequiredFields, [
+  const payoutNumberFlagged = isFieldFlagged(actionRequiredFields, [
     "splitPayout",
     "splitPayout.accountNumber",
   ])
-  const splitHolderFlagged = isFieldFlagged(actionRequiredFields, [
+  const payoutHolderFlagged = isFieldFlagged(actionRequiredFields, [
     "splitPayout",
     "splitPayout.accountHolderName",
   ])
@@ -842,17 +840,17 @@ export function KycContactFields({
     "acceptMandateContract",
   ])
 
-  const splitEntityError = errorFor("splitPayout.entityCode", "splitPayout")
-  const trimmedSplitAccountMasked = existingSplitAccountMasked?.trim() || null
-  const showSplitAccountMaskedHint =
-    Boolean(trimmedSplitAccountMasked) &&
+  const payoutEntityError = errorFor("splitPayout.entityCode", "splitPayout")
+  const trimmedAccountMasked = existingSplitAccountMasked?.trim() || null
+  const showAccountMaskedHint =
+    Boolean(trimmedAccountMasked) &&
     value.splitAccountNumber.trim().length === 0
 
-  const holderBadge = hasBothNames ? (
-    holderMatchesKyc ? (
-      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-        Coincide con el titular KYC
+  const holderAccessory = hasBothNames ? (
+    holderMatchesIdentity ? (
+      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Check className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+        Titular verificado
       </span>
     ) : (
       <button
@@ -863,9 +861,9 @@ export function KycContactFields({
             splitHolderManualOverride: false,
           })
         }
-        className="inline-flex min-h-10 items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20 focus-visible:outline-none focus-visible:border-amber-300"
+        className="text-xs font-medium text-foreground underline decoration-white/30 underline-offset-4 transition-colors hover:decoration-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
       >
-        Igualar al titular KYC
+        Usar mi nombre
       </button>
     )
   ) : null
@@ -885,17 +883,16 @@ export function KycContactFields({
         autoComplete="tel"
         maxLength={24}
         placeholder="+57 300 123 4567"
-        hint="Lo usamos para coordinar pedidos, entregas y alertas de pago."
+        hint="Lo usamos para coordinar pedidos y avisos de tus pagos."
       />
 
-      <div className="flex flex-col gap-4 border-t border-border/50 pt-5">
+      <div className="flex flex-col gap-4 border-t border-white/[0.08] pt-6">
         <div>
           <h4 className="text-sm font-medium text-foreground">
-            Cuenta de dispersión (COP)
+            Cuenta para recibir tus pagos
           </h4>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-            Elige dónde recibes el dinero de tus ventas por PSE y tarjetas en
-            Colombia.
+            Elige dónde recibes el dinero de tus ventas en Colombia.
           </p>
         </div>
 
@@ -905,7 +902,7 @@ export function KycContactFields({
             aria-label="Entidad financiera o billetera digital en Colombia"
             className="flex flex-wrap gap-2"
           >
-            {TOP_SPLIT_ENTITIES.map((entity) => {
+            {TOP_PAYOUT_ENTITIES.map((entity) => {
               const selected = value.splitEntityCode === entity.code
               return (
                 <button
@@ -915,12 +912,12 @@ export function KycContactFields({
                   aria-checked={selected}
                   onClick={() => handleSelectEntity(entity.code)}
                   className={cn(
-                    "inline-flex min-h-11 items-center justify-center rounded-full border px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-accent/80",
+                    "inline-flex min-h-10 items-center justify-center rounded-xl border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-white/35",
                     selected
-                      ? "border-accent/70 bg-accent/15 text-foreground"
-                      : splitEntityFlagged
-                        ? "border-amber-400/60 bg-amber-500/5 text-foreground hover:border-amber-300"
-                        : "border-border/60 bg-card/45 text-muted-foreground hover:border-border hover:text-foreground",
+                      ? "border-white/30 bg-white/[0.12] text-foreground"
+                      : payoutEntityFlagged
+                        ? "border-white/30 bg-white/[0.025] text-foreground hover:border-white/45"
+                        : "border-white/[0.08] bg-white/[0.025] text-muted-foreground hover:border-white/25 hover:text-foreground",
                   )}
                 >
                   {entity.label}
@@ -933,16 +930,16 @@ export function KycContactFields({
               aria-checked={isCustomEntity}
               onClick={() => {
                 if (!isCustomEntity) {
-                  handleSelectEntity(FIRST_OTHER_SPLIT_ENTITY_CODE)
+                  handleSelectEntity(FIRST_OTHER_PAYOUT_ENTITY_CODE)
                 }
               }}
               className={cn(
-                "inline-flex min-h-11 items-center justify-center rounded-full border px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-accent/80",
+                "inline-flex min-h-10 items-center justify-center rounded-xl border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-white/35",
                 isCustomEntity
-                  ? "border-accent/70 bg-accent/15 text-foreground"
-                  : splitEntityFlagged
-                    ? "border-amber-400/60 bg-amber-500/5 text-foreground hover:border-amber-300"
-                    : "border-border/60 bg-card/45 text-muted-foreground hover:border-border hover:text-foreground",
+                  ? "border-white/30 bg-white/[0.12] text-foreground"
+                  : payoutEntityFlagged
+                    ? "border-white/30 bg-white/[0.025] text-foreground hover:border-white/45"
+                    : "border-white/[0.08] bg-white/[0.025] text-muted-foreground hover:border-white/25 hover:text-foreground",
               )}
             >
               Otro banco
@@ -954,8 +951,8 @@ export function KycContactFields({
               id={entitySelectId}
               label="Banco o billetera en Colombia"
               value={value.splitEntityCode}
-              error={splitEntityError}
-              attention={splitEntityFlagged}
+              error={payoutEntityError}
+              attention={payoutEntityFlagged}
               onChange={(event) =>
                 handleSelectEntity(event.target.value as SplitPayoutEntityCode)
               }
@@ -967,18 +964,17 @@ export function KycContactFields({
                 </option>
               ))}
             </SelectField>
-          ) : splitEntityError ? (
-            <p className={ERROR_CLASS}>{splitEntityError}</p>
-          ) : splitEntityFlagged ? (
+          ) : payoutEntityError ? (
+            <p className={ERROR_CLASS}>{payoutEntityError}</p>
+          ) : payoutEntityFlagged ? (
             <p className={ATTENTION_CLASS}>
-              Confirma el banco o billetera digital donde recibirás tus
-              dispersiones.
+              Confirma el banco o billetera donde recibirás tus pagos.
             </p>
           ) : null}
         </div>
 
         {isDigitalWallet ? (
-          <div className="flex items-center justify-between rounded-xl border border-border/50 bg-secondary/35 px-3.5 py-2.5 text-xs text-muted-foreground">
+          <div className="flex items-center justify-between border-b border-white/[0.08] py-2 text-xs text-muted-foreground">
             <span>Tipo de cuenta</span>
             <span className="font-medium text-foreground">
               Billetera digital ({selectedEntity?.name ?? "Nequi"})
@@ -1007,11 +1003,11 @@ export function KycContactFields({
           }
           value={value.splitAccountNumber}
           error={errorFor("splitPayout.accountNumber")}
-          attention={splitNumberFlagged}
+          attention={payoutNumberFlagged}
           attentionNote={
-            trimmedSplitAccountMasked
-              ? `En expediente: ${trimmedSplitAccountMasked} — reingresa el número para revalidar tu cuenta.`
-              : "Verifica los dígitos de tu cuenta o billetera receptora."
+            trimmedAccountMasked
+              ? `Registrada anteriormente: ${trimmedAccountMasked} — vuelve a escribirla para confirmar.`
+              : "Verifica los dígitos de tu cuenta o billetera."
           }
           onChange={(event) =>
             onChange({
@@ -1023,8 +1019,8 @@ export function KycContactFields({
           maxLength={24}
           placeholder={isDigitalWallet ? "300 123 4567" : "Ej: 12345678901"}
           hint={
-            showSplitAccountMaskedHint
-              ? `En expediente: ${trimmedSplitAccountMasked} — reingresa el número para revalidar.`
+            showAccountMaskedHint
+              ? `Registrada anteriormente: ${trimmedAccountMasked} — vuelve a escribirla para confirmar.`
               : isDigitalWallet
                 ? "Celular colombiano de 10 dígitos vinculado a tu billetera."
                 : "Entre 6 y 20 dígitos, sin letras."
@@ -1037,13 +1033,13 @@ export function KycContactFields({
           value={value.splitAccountHolderName}
           error={
             errorFor("splitPayout.accountHolderName") ??
-            (hasBothNames && !holderMatchesKyc
+            (hasBothNames && !holderMatchesIdentity
               ? "El titular debe coincidir exactamente con el nombre legal o razón social."
               : null)
           }
-          attention={splitHolderFlagged}
+          attention={payoutHolderFlagged}
           attentionNote="El titular debe coincidir con el nombre registrado en tu RUT."
-          labelAccessory={holderBadge}
+          labelAccessory={holderAccessory}
           onChange={(event) =>
             onChange({
               splitAccountHolderName: event.target.value,
@@ -1054,45 +1050,32 @@ export function KycContactFields({
           placeholder="Se completa automáticamente con tu nombre legal"
           hint={
             !hasBothNames
-              ? "Por seguridad anti-fraude, el titular debe coincidir con tu documento KYC."
+              ? "Debe coincidir con el nombre registrado en tu documento."
               : undefined
           }
         />
       </div>
 
-      <div className="border-t border-border/50 pt-4">
+      <div className="border-t border-white/[0.08] pt-4">
         <button
           type="button"
           onClick={() => setCeloOpen((current) => !current)}
           aria-expanded={celoOpen}
-          className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-border/50 bg-card/35 px-3.5 py-2.5 text-left text-sm transition-colors hover:border-border focus-visible:outline-none focus-visible:border-accent/80"
+          className="flex min-h-11 w-full items-center justify-between gap-3 py-1 text-left text-sm transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
         >
-          <span className="flex min-w-0 flex-1 items-start gap-2.5">
-            <Wallet
-              className="mt-0.5 h-4 w-4 shrink-0 text-accent"
-              aria-hidden="true"
-            />
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-2">
-                <span className="font-medium leading-snug text-foreground">
-                  Agregar billetera Celo USDm
-                </span>
-                <span className="inline-flex shrink-0 items-center rounded-full border border-border/60 bg-secondary/60 px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                  Opcional
-                </span>
-              </span>
-              <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                Cobros instantáneos sin mínimo
-              </span>
-            </span>
+          <span className="font-medium text-foreground">
+            Pagos digitales en Celo
           </span>
-          <ChevronDown
-            aria-hidden="true"
-            className={cn(
-              "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200",
-              celoOpen && "rotate-180",
-            )}
-          />
+          <span className="inline-flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            <span>Opcional</span>
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                "h-4 w-4 transition-transform duration-200",
+                celoOpen && "rotate-180",
+              )}
+            />
+          </span>
         </button>
 
         {celoOpen ? (
@@ -1110,14 +1093,14 @@ export function KycContactFields({
               spellCheck={false}
               maxLength={42}
               placeholder="0x…"
-              hint="Opcional. Dirección EVM de 42 caracteres para recibir pagos directos en USDm."
+              hint="Opcional. Dirección de 42 caracteres (0x…) para recibir pagos directos en Celo."
               className="font-mono text-sm"
             />
           </div>
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-3 border-t border-border/50 pt-5">
+      <div className="flex flex-col gap-3 border-t border-white/[0.08] pt-5">
         <ToggleConsent
           id={mandateId}
           checked={value.acceptMandateContract}
@@ -1125,7 +1108,13 @@ export function KycContactFields({
           error={errorFor("acceptMandateContract")}
           attention={mandateFlagged}
           title="Acepto el Contrato de Mandato Comercial de LANARK"
-          description="Autorizo la dispersión automática de mis ventas a mi cuenta registrada. Aplica 1% fee de plataforma LANARK + costo de procesamiento de pasarela descontado en Split, con cero cobros ocultos al comprador."
+          description="Autorizo el recaudo y envío de mis ventas a mi cuenta registrada. Comisión del 1% de plataforma más tarifa de pasarela, sin recargos ocultos al comprador."
+          actionLabel="Leer contrato"
+          onAction={() =>
+            setReadingDoc((current) =>
+              current === "mandate" ? null : "mandate",
+            )
+          }
         />
 
         <ToggleConsent
@@ -1134,21 +1123,61 @@ export function KycContactFields({
           onChange={(checked) => onChange({ acceptLey1581: checked })}
           error={errorFor("acceptLey1581")}
           title="Autorizo el tratamiento de datos (Ley 1581 de 2012)"
-          description="Tus documentos viajan cifrados en bóveda privada; en tu comercio público solo queda una referencia enmascarada."
+          description="Tus datos se usan solo para validar tu negocio y enviarte tus pagos, resguardados de forma privada y cifrada."
+          actionLabel="Leer política"
+          onAction={() =>
+            setReadingDoc((current) =>
+              current === "privacy" ? null : "privacy",
+            )
+          }
         />
+
+        {readingDoc ? (
+          <section
+            aria-label={
+              readingDoc === "mandate"
+                ? "Contrato de Mandato Comercial LANARK"
+                : "Política de Tratamiento de Datos (Ley 1581 de 2012)"
+            }
+            className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-4"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+              <h4 className="text-sm font-medium text-foreground">
+                {readingDoc === "mandate"
+                  ? "Contrato de Mandato Comercial LANARK"
+                  : "Política de Tratamiento de Datos (Ley 1581 de 2012)"}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setReadingDoc(null)}
+                className="inline-flex min-h-8 shrink-0 items-center px-1 text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
+              >
+                Cerrar
+              </button>
+            </div>
+            <div className="mt-3 flex max-h-56 flex-col gap-3 overflow-y-auto overscroll-contain pr-1 text-xs leading-relaxed text-muted-foreground">
+              {(readingDoc === "mandate"
+                ? MANDATE_CONTRACT_PARAGRAPHS
+                : PRIVACY_POLICY_PARAGRAPHS
+              ).map((paragraph, index) => (
+                <p key={`${readingDoc}-${index}`}>{paragraph}</p>
+              ))}
+            </div>
+          </section>
+        ) : null}
       </div>
     </div>
   )
 }
 
-/** The complete, inline KYC + Split Payout form used by step 2. */
+/** The complete, inline identity and payout form used by step 2. */
 export function KycForm(props: KycFieldGroupProps): React.JSX.Element {
   return (
     <div className="flex flex-col gap-7">
       <section aria-label="Identidad y RUT">
         <KycIdentityFields {...props} />
       </section>
-      <section aria-label="Contacto y cuenta de cobro">
+      <section aria-label="Contacto y cuenta para recibir pagos">
         <KycContactFields {...props} />
       </section>
     </div>
@@ -1162,12 +1191,12 @@ const ACTION_REQUIRED_FIELD_LABELS: Readonly<Record<string, string>> = {
   rutstoragepath: "RUT en PDF",
   rut: "RUT en PDF",
   contactphone: "celular de contacto",
-  splitpayout: "cuenta de dispersión",
+  splitpayout: "cuenta para recibir pagos",
   "splitpayout.entitycode": "banco o billetera",
   "splitpayout.accounttype": "tipo de cuenta",
   "splitpayout.accountnumber": "número de cuenta o billetera",
   "splitpayout.accountholdername": "titular de la cuenta",
-  payoutaddress: "billetera Celo USDm",
+  payoutaddress: "dirección Celo",
   acceptmandatecontract: "contrato de mandato",
   kyc: "datos de identidad",
 }
@@ -1205,18 +1234,20 @@ export function KycStatusNote({
 
   if (normalized === "verified") {
     return (
-      <div className="flex items-start gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5">
-        <ShieldCheck
-          className="mt-0.5 h-5 w-5 shrink-0 text-emerald-300"
+      <div className="flex items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5">
+        <span
           aria-hidden="true"
-        />
+          className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground"
+        >
+          <Check className="h-2.5 w-2.5 stroke-[3]" />
+        </span>
         <div className="flex flex-col gap-0.5">
-          <p className="text-sm font-medium text-emerald-300">
+          <p className="text-sm font-medium text-foreground">
             Identidad verificada
           </p>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Tu validación ya quedó registrada. Puedes continuar sin volver a
-            digitar tus datos.
+            Tus datos ya quedaron validados. Puedes finalizar sin volver a
+            escribirlos.
           </p>
         </div>
       </div>
@@ -1225,40 +1256,28 @@ export function KycStatusNote({
 
   if (normalized === "pending_review") {
     return (
-      <div className="flex items-start gap-3 rounded-xl border border-accent/35 bg-accent/10 p-3.5">
-        <CheckCircle2
-          className="mt-0.5 h-5 w-5 shrink-0 text-accent"
-          aria-hidden="true"
-        />
-        <div className="flex flex-col gap-0.5">
-          <p className="text-sm font-medium text-foreground">
-            Solicitud recibida · activación en curso
-          </p>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Ya recibimos tu RUT y cuenta de dispersión. Puedes continuar sin
-            enviarlos de nuevo mientras activamos tus cobros Split.
-          </p>
-        </div>
+      <div className="flex flex-col gap-0.5 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5">
+        <p className="text-sm font-medium text-foreground">
+          Validación en curso
+        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Ya recibimos tu RUT y tu cuenta para pagos. Puedes finalizar sin
+          enviarlos de nuevo.
+        </p>
       </div>
     )
   }
 
   if (normalized === "under_review") {
     return (
-      <div className="flex items-start gap-3 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3.5">
-        <AlertTriangle
-          className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
-          aria-hidden="true"
-        />
-        <div className="flex flex-col gap-0.5">
-          <p className="text-sm font-medium text-amber-200">
-            Validación en revisión
-          </p>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Ya recibimos tus datos. Puedes continuar sin enviarlos de nuevo; te
-            avisaremos en cuanto termine la revisión.
-          </p>
-        </div>
+      <div className="flex flex-col gap-0.5 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5">
+        <p className="text-sm font-medium text-foreground">
+          Datos en revisión
+        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Ya recibimos tu información. Te avisaremos en cuanto termine la
+          revisión.
+        </p>
       </div>
     )
   }
@@ -1266,53 +1285,41 @@ export function KycStatusNote({
   if (normalized === "action_required") {
     const fieldSummary = formatActionFieldList(actionRequiredFields)
     return (
-      <div className="flex items-start gap-3 rounded-xl border border-amber-400/50 bg-amber-500/10 p-3.5">
-        <AlertTriangle
-          className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
-          aria-hidden="true"
-        />
-        <div className="flex flex-col gap-0.5">
-          <p className="text-sm font-medium text-amber-200">
-            Necesitamos un ajuste para activar tus cobros
-          </p>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {fieldSummary
-              ? `Revisa ${fieldSummary} abajo. Por seguridad, vuelve a ingresar los números sensibles marcados para revalidar; tu comercio y tu catálogo siguen intactos.`
-              : "Revisa los campos señalados abajo. Por seguridad, vuelve a ingresar los números sensibles para revalidar; tu comercio y tu catálogo siguen intactos."}
-          </p>
-        </div>
+      <div className="flex flex-col gap-0.5 rounded-xl border border-white/25 bg-white/[0.025] p-3.5">
+        <p className="text-sm font-medium text-foreground">
+          Necesitamos corregir un dato
+        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {fieldSummary
+            ? `Revisa ${fieldSummary} abajo. Vuelve a ingresar los números señalados para confirmar; tu negocio sigue intacto.`
+            : "Revisa los campos señalados abajo y vuelve a ingresar los números marcados para confirmar; tu negocio sigue intacto."}
+        </p>
       </div>
     )
   }
 
   if (normalized === "rejected") {
     return (
-      <div className="flex items-start gap-3 rounded-xl border border-destructive/50 bg-destructive/10 p-3.5">
-        <AlertTriangle
-          className="mt-0.5 h-5 w-5 shrink-0 text-destructive"
-          aria-hidden="true"
-        />
-        <div className="flex flex-col gap-0.5">
-          <p className="text-sm font-medium text-destructive">
-            La validación requiere corrección
-          </p>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Revisa tu documento, RUT y titular de cuenta antes de enviar otra
-            vez.
-          </p>
-        </div>
+      <div className="flex flex-col gap-0.5 rounded-xl border border-destructive/40 bg-white/[0.025] p-3.5">
+        <p className="text-sm font-medium text-destructive">
+          Necesitamos revisar tus datos
+        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Verifica tu documento, tu RUT y el titular de tu cuenta antes de
+          enviar otra vez.
+        </p>
       </div>
     )
   }
 
   return (
-    <div className="flex flex-col gap-0.5 rounded-xl border border-border/50 bg-secondary/30 p-3.5">
+    <div className="flex flex-col gap-0.5 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5">
       <p className="text-sm font-medium text-foreground">
-        Validación rápida en Colombia
+        Identidad y pagos en Colombia
       </p>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Completa tu documento, sube tu RUT en PDF y define tu cuenta Nequi,
-        Daviplata o banco para cobrar sin fricción.
+        Completa tu documento, sube tu RUT en PDF y elige tu cuenta Nequi,
+        Daviplata o banco para recibir tus ventas.
       </p>
     </div>
   )

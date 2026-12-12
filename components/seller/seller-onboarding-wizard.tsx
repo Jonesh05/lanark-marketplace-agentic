@@ -3,16 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import {
-  AlertCircle,
-  ArrowLeft,
-  ArrowRight,
-  Check,
-  ChevronDown,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react"
+import { AlertCircle, Check, ChevronDown, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -29,23 +20,18 @@ import {
   type CompleteSellerOnboardingActionResult,
 } from "@/app/actions/seller-onboarding"
 import {
-  MIN_PRODUCT_PRICE_COP,
   SELLER_RUBRO_OPTIONS,
   SellerCanonicalOnboardingPayloadSchema,
-  SellerInitialProductsArraySchema,
   SellerSimpleKycSchema,
   SellerStoreStepSchema,
   doesSplitHolderMatchKyc,
   evaluateOnboardingReadiness,
   findSplitPayoutEntity,
-  getStoreCategoriesForRubro,
   isValidOnboardingRutPath,
   normalizeColombianPhone,
   resolveSellerRubro,
-  roundUpCopToStep,
   validateSimpleMerchantDocument,
   type SellerInternalTaxCode,
-  type SettlementRailStatus,
   type StoreOnboardingStage,
 } from "@/domain/value-objects/seller-onboarding"
 import {
@@ -119,7 +105,7 @@ type OnboardingSuccess = Extract<
   { ok: true }
 >
 
-type WizardStep = 1 | 2 | 3 | 4
+type WizardStep = 1 | 2
 type PrepMinutes = 30 | 45 | 180
 type SlideDirection = "forward" | "backward"
 
@@ -138,44 +124,21 @@ interface StoreFormValues {
   description: string
 }
 
-interface ProductDraft {
-  id: string
-  title: string
-  variant: string
-  priceCop: string
-  stock: string
-  description: string
-  imageUrl: string
-  sku: string
-  category: string
-}
-
 const STEP_META: Record<
   WizardStep,
   { title: string; shortLabel: string; description: string }
 > = {
   1: {
-    title: "Datos de tu comercio",
-    shortLabel: "Comercio",
+    title: "Tu negocio",
+    shortLabel: "Tu negocio",
     description:
-      "Nombre, actividad y ubicación para que tus clientes te encuentren cerca.",
+      "Cuéntanos cómo se llama tu comercio, a qué se dedica y dónde atiendes.",
   },
   2: {
-    title: "Validación y cobros",
-    shortLabel: "Identidad",
+    title: "Identidad y pagos",
+    shortLabel: "Identidad y pagos",
     description:
-      "Valida tu identidad con tu RUT en PDF y define tu cuenta para recibir pagos en Colombia.",
-  },
-  3: {
-    title: "Tus productos",
-    shortLabel: "Catálogo",
-    description:
-      "Confirma tu catálogo o agrega entre 1 y 3 productos para empezar a vender.",
-  },
-  4: {
-    title: "Resumen de tu registro",
-    shortLabel: "Listo",
-    description: "Revisa el estado de tu tienda y tus rieles de cobro.",
+      "Confirma quién eres con tu RUT en PDF y elige dónde recibes el dinero de tus ventas.",
   },
 }
 
@@ -187,20 +150,14 @@ const PREP_TIME_PILL_OPTIONS: readonly SegmentedPillOption<"30" | "45" | "180">[
   ] as const
 
 const DIALOG_CONTENT_CLASS = cn(
-  "flex flex-col gap-0 overflow-hidden bg-background/95 p-0 shadow-none backdrop-blur-xl",
+  "flex flex-col gap-0 overflow-hidden bg-background p-0 shadow-none",
   "fixed inset-0 left-0 top-0 h-[100dvh] max-h-[100dvh] w-full max-w-none translate-x-0 translate-y-0 rounded-[0px] border-0",
-  "sm:inset-auto sm:left-[50%] sm:top-[50%] sm:h-[min(90dvh,840px)] sm:max-h-[min(90dvh,840px)] sm:w-[min(740px,calc(100%-2rem))] sm:max-w-[740px] sm:translate-x-[-50%] sm:translate-y-[-50%] sm:rounded-2xl sm:border sm:border-border/60 sm:shadow-2xl",
+  "sm:inset-auto sm:left-[50%] sm:top-[50%] sm:h-[min(86dvh,760px)] sm:max-h-[min(86dvh,760px)] sm:w-[min(540px,calc(100%-2rem))] sm:max-w-[540px] sm:translate-x-[-50%] sm:translate-y-[-50%] sm:rounded-2xl sm:border sm:border-white/[0.10] sm:bg-background sm:shadow-2xl",
   "data-[state=open]:zoom-in-100 data-[state=closed]:zoom-out-100",
   "motion-reduce:data-[state=open]:animate-none motion-reduce:data-[state=closed]:animate-none",
 )
 
 const IDEMPOTENCY_STORAGE_KEY = "lanark-onboarding-idempotency"
-
-const COP_FORMATTER = new Intl.NumberFormat("es-CO", {
-  style: "currency",
-  currency: "COP",
-  maximumFractionDigits: 0,
-})
 
 function createIdempotencyKey(): string {
   const uuid =
@@ -239,49 +196,6 @@ function clearIdempotencyKey(): void {
   }
 }
 
-function createProductId(): string {
-  return `product-${Math.random().toString(36).slice(2, 10)}`
-}
-
-function emptyProduct(): ProductDraft {
-  return {
-    id: createProductId(),
-    title: "",
-    variant: "",
-    priceCop: "",
-    stock: "",
-    description: "",
-    imageUrl: "",
-    sku: "",
-    category: "",
-  }
-}
-
-function parseCopDigits(raw: string): number {
-  const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) return Number.NaN
-  return Number(trimmed)
-}
-
-function formatPriceHint(raw: string): string {
-  const value = parseCopDigits(raw)
-  if (!Number.isFinite(value)) {
-    return "Múltiplos de $50 COP, sin centavos."
-  }
-  if (value < MIN_PRODUCT_PRICE_COP) {
-    return "El precio mínimo es $50 COP."
-  }
-  const rounded = roundUpCopToStep(value)
-  if (rounded !== value) {
-    return `Se ajustará a ${COP_FORMATTER.format(rounded)} COP (múltiplos de $50)`
-  }
-  return `${COP_FORMATTER.format(value)} COP`
-}
-
-function formatCopFromCents(cents: number): string {
-  return COP_FORMATTER.format(Number.isFinite(cents) ? cents / 100 : 0)
-}
-
 function toPrepMinutes(value: number | null | undefined): PrepMinutes {
   return value === 45 || value === 180 ? value : 30
 }
@@ -309,7 +223,20 @@ function buildInitialStore(
   }
 }
 
-function buildStorePayload(store: StoreFormValues) {
+function buildStorePayload(store: StoreFormValues): {
+  storeName: string
+  internalTaxCode: SellerInternalTaxCode
+  countryCode: "CO"
+  departmentCode: string
+  municipalityCode: string
+  city: string
+  neighborhood: string
+  storeAddress: string
+  prepTimeMinutes: PrepMinutes
+  logoUrl: string
+  bannerUrl: string
+  description: string
+} {
   return {
     storeName: store.storeName,
     internalTaxCode: store.internalTaxCode,
@@ -326,32 +253,13 @@ function buildStorePayload(store: StoreFormValues) {
   }
 }
 
-function buildProductPayload(product: ProductDraft) {
-  return {
-    title: product.title,
-    variant: product.variant,
-    priceCop: parseCopDigits(product.priceCop),
-    stock: parseCopDigits(product.stock),
-    description: product.description,
-    imageUrl: product.imageUrl,
-    sku: product.sku,
-    category: product.category,
-  }
-}
-
 /**
- * Accept both the current nested payload paths (`kyc.data.*`,
- * `listing.products.*`) and the legacy flat paths used by older server
- * responses, so a failed submit always returns to the right visible step.
+ * Accept both the current nested payload paths (`kyc.data.*`) and legacy flat
+ * paths so a failed submit always routes back to the right visible step.
  */
 function canonicalErrorKey(key: string): string {
   if (key === "kyc.data") return "kyc"
   if (key.startsWith("kyc.data.")) return `kyc.${key.slice("kyc.data.".length)}`
-  if (key === "listing.products") return "products"
-  if (key.startsWith("listing.products.")) {
-    return `products.${key.slice("listing.products.".length)}`
-  }
-  if (key === "listing.idempotencyKey") return "idempotencyKey"
   return key
 }
 
@@ -385,7 +293,7 @@ function normalizeErrorRecord(
 function stepForFieldErrors(
   fieldErrors: Record<string, string>,
   fallbackStep?: 1 | 2 | 3,
-): 1 | 2 | 3 | null {
+): WizardStep | null {
   const keys = Object.keys(fieldErrors)
   if (keys.some((key) => key === "store" || key.startsWith("store."))) {
     return 1
@@ -421,22 +329,6 @@ function validateKyc(kyc: KycValues): Record<string, string> {
   )
 }
 
-function validateProducts(products: ProductDraft[]): Record<string, string> {
-  const parsed = SellerInitialProductsArraySchema.safeParse(
-    products.map(buildProductPayload),
-  )
-  if (parsed.success) return {}
-  const errors: Record<string, string> = {}
-  for (const issue of parsed.error.issues) {
-    const key =
-      issue.path.length > 0
-        ? `products.${issue.path.map((part) => String(part)).join(".")}`
-        : "products"
-    if (!(key in errors)) errors[key] = issue.message
-  }
-  return errors
-}
-
 function isKycCleared(status: string | null | undefined): boolean {
   const normalized = status?.trim().toLowerCase()
   return (
@@ -460,25 +352,6 @@ function toBitzeeResultStatus(rawStatus: string): BitzeeResultStatus {
   return "pending"
 }
 
-function formatRailStatusLabel(
-  status: SettlementRailStatus | string | null,
-  rail: "fiat" | "celo",
-): { label: string; toneClass: string } {
-  const normalized = status?.trim().toLowerCase() ?? ""
-  if (normalized === "active") {
-    return { label: "Activo", toneClass: "text-emerald-300" }
-  }
-  if (normalized === "pending_activation") {
-    return { label: "Activación en curso", toneClass: "text-amber-300" }
-  }
-  if (normalized === "action_required") {
-    return { label: "Requiere ajuste", toneClass: "text-amber-300" }
-  }
-  return rail === "celo"
-    ? { label: "Opcional · sin configurar", toneClass: "text-muted-foreground" }
-    : { label: "Pendiente", toneClass: "text-muted-foreground" }
-}
-
 function StepHeading({
   title,
   description,
@@ -493,7 +366,7 @@ function StepHeading({
       <h3
         ref={headingRef}
         tabIndex={-1}
-        className="rounded-sm font-serif text-2xl leading-tight text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="rounded-sm font-serif text-2xl leading-tight text-foreground focus-visible:outline-none"
       >
         {title}
       </h3>
@@ -541,14 +414,8 @@ export function SellerOnboardingWizard({
       rutStoragePath: initialRutStoragePath,
     }),
   )
-  const [products, setProducts] = React.useState<ProductDraft[]>(() => [
-    emptyProduct(),
-  ])
   const [locationOpen, setLocationOpen] = React.useState(false)
   const [storeOptionalOpen, setStoreOptionalOpen] = React.useState(false)
-  const [expandedProducts, setExpandedProducts] = React.useState<
-    Record<string, boolean>
-  >({})
   const [errors, setErrors] = React.useState<Record<string, string>>({})
   const [submitError, setSubmitError] = React.useState<string | null>(
     initialError,
@@ -556,19 +423,20 @@ export function SellerOnboardingWizard({
   const [submitting, setSubmitting] = React.useState(false)
   const [success, setSuccess] = React.useState<OnboardingSuccess | null>(null)
   const [announcement, setAnnouncement] = React.useState("")
-  const [pulseCount, setPulseCount] = React.useState(0)
+  const [bitzeePulseKey, setBitzeePulseKey] = React.useState(0)
   const [slideDirection, setSlideDirection] =
     React.useState<SlideDirection>("forward")
 
   const kycCleared = isKycCleared(currentKycStatus)
   const needsKycCorrection = isActionRequiredStatus(currentKycStatus)
-  const hasCatalog = existingProducts.length > 0
   const hasExistingProducts = existingProducts.some((product) => product.active)
 
   const [step, setStep] = React.useState<WizardStep>(() => {
     if (needsKycCorrection) {
       const prefilledStore = buildInitialStore(initialStore, initialMunicipality)
-      if (SellerStoreStepSchema.safeParse(buildStorePayload(prefilledStore)).success) {
+      if (
+        SellerStoreStepSchema.safeParse(buildStorePayload(prefilledStore)).success
+      ) {
         return 2
       }
     }
@@ -576,16 +444,17 @@ export function SellerOnboardingWizard({
   })
   const [open, setOpen] = React.useState(autoOpen)
 
-  const idempotencyKeyRef = React.useRef<string | null>(null)
   const headingRef = React.useRef<HTMLHeadingElement | null>(null)
   const bodyRef = React.useRef<HTMLDivElement | null>(null)
-  const touchStartRef = React.useRef<{ x: number; y: number; ignored: boolean } | null>(
-    null,
-  )
+  const touchStartRef = React.useRef<{
+    x: number
+    y: number
+    ignored: boolean
+  } | null>(null)
 
   const bumpPulse = React.useCallback((milestone: string) => {
     if (milestone.length > 0) {
-      setPulseCount((current) => current + 1)
+      setBitzeePulseKey((current) => current + 1)
     }
   }, [])
 
@@ -595,37 +464,45 @@ export function SellerOnboardingWizard({
 
   React.useEffect(() => {
     if (!open) return
-    setAnnouncement(STEP_META[step].title)
+    readOrCreateIdempotencyKey()
+  }, [open])
+
+  React.useEffect(() => {
+    if (!open) return
+    setAnnouncement(
+      success ? "Registro completado" : STEP_META[step].title,
+    )
     const frame = window.requestAnimationFrame(() => {
       bodyRef.current?.scrollTo({ top: 0 })
       headingRef.current?.focus({ preventScroll: true })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [open, step])
+  }, [open, step, success])
 
   const readiness = React.useMemo(
     () =>
       evaluateOnboardingReadiness({
         store: buildStorePayload(store),
         kyc: buildSimpleKycPayload(kyc),
-        products: products.map(buildProductPayload),
         actionRequiredFields,
       }),
-    [store, kyc, products, actionRequiredFields],
+    [store, kyc, actionRequiredFields],
   )
 
   const step1Done = readiness.step1Ready
   const step2Done = kycCleared || readiness.step2Ready
-  const step3Done = hasExistingProducts || readiness.step3Ready
+
   const stepProgress = React.useMemo(() => {
-    if (step === 4 || success) return 100
+    if (success) return 100
 
     if (step === 1) {
       if (step1Done) return 100
       const filled =
         (store.storeName.trim().length >= 3 ? 1 : 0) +
         (store.internalTaxCode ? 1 : 0) +
-        (store.departmentCode && store.municipalityCode && store.city.trim().length >= 2
+        (store.departmentCode &&
+        store.municipalityCode &&
+        store.city.trim().length >= 2
           ? 1
           : 0) +
         (store.storeAddress.trim().length >= 5 ? 1 : 0) +
@@ -637,60 +514,40 @@ export function SellerOnboardingWizard({
       return Math.min(95, Math.round((filled / 5) * 100))
     }
 
-    if (step === 2) {
-      if (step2Done) return 100
-      const docOk = validateSimpleMerchantDocument(
-        kyc.documentType,
-        kyc.documentNumber,
-      ).ok
-      const nameTokens = kyc.legalFullName
-        .trim()
-        .split(/\s+/)
-        .filter((token) => token.length > 0)
-      const nameOk = kyc.legalFullName.trim().length >= 4 && nameTokens.length >= 2
-      const rutOk = isValidOnboardingRutPath(kyc.rutStoragePath)
-      const phoneOk = normalizeColombianPhone(kyc.contactPhone).ok
-      const selectedEntity = findSplitPayoutEntity(kyc.splitEntityCode)
-      const isWallet =
-        selectedEntity?.isDigitalWallet ?? kyc.splitAccountType === "billetera_digital"
-      const accountDigits = kyc.splitAccountNumber.replace(/[\s-]/g, "")
-      const accountReady = isWallet
-        ? /^3\d{9}$/.test(accountDigits)
-        : /^\d{6,20}$/.test(accountDigits)
-      const splitOk =
-        accountReady &&
-        doesSplitHolderMatchKyc(kyc.legalFullName, kyc.splitAccountHolderName)
-      const completed =
-        (docOk ? 1 : 0) +
-        (nameOk ? 1 : 0) +
-        (rutOk ? 1 : 0) +
-        (phoneOk ? 1 : 0) +
-        (splitOk ? 1 : 0) +
-        (kyc.acceptMandateContract ? 1 : 0) +
-        (kyc.acceptLey1581 ? 1 : 0)
-      return Math.min(95, Math.round((completed / 7) * 100))
-    }
-
-    if (step3Done) return 100
-    const first = products[0]
-    if (!first) return 0
-    const price = parseCopDigits(first.priceCop)
-    const stock = parseCopDigits(first.stock)
-    const filled =
-      (first.title.trim().length >= 2 ? 1 : 0) +
-      (Number.isFinite(price) && price >= MIN_PRODUCT_PRICE_COP ? 1 : 0) +
-      (Number.isInteger(stock) && stock >= 0 ? 1 : 0)
-    return Math.min(95, Math.round((filled / 3) * 100))
-  }, [step, success, step1Done, step2Done, step3Done, store, kyc, products])
-
-  const validDraftProductCount = React.useMemo(() => {
-    if (hasExistingProducts) {
-      return Math.min(3, Math.max(1, existingProducts.filter((p) => p.active).length))
-    }
-    return products.filter(
-      (p) => p.title.trim().length >= 2 && parseCopDigits(p.priceCop) >= MIN_PRODUCT_PRICE_COP,
-    ).length
-  }, [hasExistingProducts, existingProducts, products])
+    if (step2Done) return 100
+    const docOk = validateSimpleMerchantDocument(
+      kyc.documentType,
+      kyc.documentNumber,
+    ).ok
+    const nameTokens = kyc.legalFullName
+      .trim()
+      .split(/\s+/)
+      .filter((token) => token.length > 0)
+    const nameOk =
+      kyc.legalFullName.trim().length >= 4 && nameTokens.length >= 2
+    const rutOk = isValidOnboardingRutPath(kyc.rutStoragePath)
+    const phoneOk = normalizeColombianPhone(kyc.contactPhone).ok
+    const selectedEntity = findSplitPayoutEntity(kyc.splitEntityCode)
+    const isWallet =
+      selectedEntity?.isDigitalWallet ??
+      kyc.splitAccountType === "billetera_digital"
+    const accountDigits = kyc.splitAccountNumber.replace(/[\s-]/g, "")
+    const accountReady = isWallet
+      ? /^3\d{9}$/.test(accountDigits)
+      : /^\d{6,20}$/.test(accountDigits)
+    const payoutOk =
+      accountReady &&
+      doesSplitHolderMatchKyc(kyc.legalFullName, kyc.splitAccountHolderName)
+    const completed =
+      (docOk ? 1 : 0) +
+      (nameOk ? 1 : 0) +
+      (rutOk ? 1 : 0) +
+      (phoneOk ? 1 : 0) +
+      (payoutOk ? 1 : 0) +
+      (kyc.acceptMandateContract ? 1 : 0) +
+      (kyc.acceptLey1581 ? 1 : 0)
+    return Math.min(95, Math.round((completed / 7) * 100))
+  }, [step, success, step1Done, step2Done, store, kyc])
 
   function focusFirstInvalidField(): void {
     window.requestAnimationFrame(() => {
@@ -733,29 +590,8 @@ export function SellerOnboardingWizard({
     setSubmitError(null)
   }
 
-  function updateProduct(index: number, patch: Partial<ProductDraft>): void {
-    setProducts((current) =>
-      current.map((product, productIndex) =>
-        productIndex === index ? { ...product, ...patch } : product,
-      ),
-    )
-    clearErrorsWithPrefix(`products.${index}.`)
-    clearErrorsWithPrefix("products")
-    setSubmitError(null)
-  }
-
-  function goToStep(target: 1 | 2 | 3): void {
-    navigateToStep(target)
-  }
-
   function handleNext(): void {
-    const stepErrors =
-      step === 1
-        ? validateStore(store)
-        : step === 2 && !kycCleared
-          ? validateKyc(kyc)
-          : {}
-
+    const stepErrors = validateStore(store)
     if (Object.keys(stepErrors).length > 0) {
       setErrors((current) => ({ ...current, ...stepErrors }))
       setSubmitError("Revisa los campos marcados para continuar.")
@@ -764,34 +600,30 @@ export function SellerOnboardingWizard({
     }
 
     setSubmitError(null)
-    if (step === 1) navigateToStep(2)
-    if (step === 2) navigateToStep(3)
+    navigateToStep(2)
   }
 
   function handleTouchStart(event: React.TouchEvent<HTMLDivElement>): void {
-    if (submitting || success || step === 4 || event.touches.length !== 1) {
+    if (submitting || success || event.touches.length !== 1) {
       touchStartRef.current = null
       return
     }
     const target = event.target as HTMLElement | null
-    const tag = target?.tagName?.toLowerCase() ?? ""
-    const ignored =
-      tag === "input" ||
-      tag === "textarea" ||
-      tag === "select" ||
-      Boolean(target?.closest("[data-no-swipe='true']"))
+    const interactive = target?.closest(
+      "input, textarea, select, button, a, label, summary, [data-no-swipe='true']",
+    )
     const touch = event.touches[0]
     touchStartRef.current = {
       x: touch.clientX,
       y: touch.clientY,
-      ignored,
+      ignored: Boolean(interactive),
     }
   }
 
   function handleTouchEnd(event: React.TouchEvent<HTMLDivElement>): void {
     const start = touchStartRef.current
     touchStartRef.current = null
-    if (!start || start.ignored || submitting || success || step === 4) return
+    if (!start || start.ignored || submitting || success) return
     const touch = event.changedTouches[0]
     if (!touch) return
 
@@ -801,11 +633,11 @@ export function SellerOnboardingWizard({
       return
     }
 
-    if (dx > 0 && step > 1) {
-      goToStep((step - 1) as 1 | 2)
+    if (dx > 0 && step === 2) {
+      navigateToStep(1)
       return
     }
-    if (dx < 0 && step < 3) {
+    if (dx < 0 && step === 1) {
       handleNext()
     }
   }
@@ -831,13 +663,6 @@ export function SellerOnboardingWizard({
     }
   }
 
-  function getIdempotencyKey(): string {
-    if (!idempotencyKeyRef.current) {
-      idempotencyKeyRef.current = readOrCreateIdempotencyKey()
-    }
-    return idempotencyKeyRef.current
-  }
-
   function routeToErrorStep(
     nextErrors: Record<string, string>,
     fallbackStep?: 1 | 2 | 3,
@@ -854,14 +679,14 @@ export function SellerOnboardingWizard({
     focusFirstInvalidField()
   }
 
-  async function handleActivate(): Promise<void> {
+  async function handleFinish(): Promise<void> {
     setSubmitError(null)
 
-    if (!hasExistingProducts) {
-      const productErrors = validateProducts(products)
-      if (Object.keys(productErrors).length > 0) {
-        setErrors((current) => ({ ...current, ...productErrors }))
-        setSubmitError("Revisa los campos marcados para enviar tu registro.")
+    if (!kycCleared) {
+      const kycErrors = validateKyc(kyc)
+      if (Object.keys(kycErrors).length > 0) {
+        setErrors((current) => ({ ...current, ...kycErrors }))
+        setSubmitError("Revisa los campos marcados para finalizar.")
         focusFirstInvalidField()
         return
       }
@@ -875,18 +700,14 @@ export function SellerOnboardingWizard({
         : ({ mode: "submit", data: buildSimpleKycPayload(kyc) } as const),
       listing: hasExistingProducts
         ? ({ mode: "keep-existing" } as const)
-        : ({
-            mode: "create",
-            products: products.map(buildProductPayload),
-            idempotencyKey: getIdempotencyKey(),
-          } as const),
+        : ({ mode: "defer" } as const),
     }
 
     const parsed = SellerCanonicalOnboardingPayloadSchema.safeParse(payload)
     if (!parsed.success) {
       const nextErrors = zodIssuesToErrors(parsed.error.issues)
       setErrors(nextErrors)
-      setSubmitError("Revisa los campos marcados para enviar tu registro.")
+      setSubmitError("Revisa los campos marcados para finalizar.")
       routeToErrorStep(nextErrors)
       return
     }
@@ -896,11 +717,9 @@ export function SellerOnboardingWizard({
       const result = await completeSellerOnboardingAction(parsed.data)
       if (result.ok) {
         clearIdempotencyKey()
-        idempotencyKeyRef.current = null
         setSuccess(result)
         setErrors({})
         setSubmitError(null)
-        navigateToStep(4)
         return
       }
 
@@ -909,7 +728,7 @@ export function SellerOnboardingWizard({
       setSubmitError(result.error)
       routeToErrorStep(normalizedErrors, result.step)
     } catch (error: unknown) {
-      console.error("[seller-onboarding-wizard] activation failed", {
+      console.error("[seller-onboarding-wizard] registration failed", {
         reason: error instanceof Error ? error.name : "unknown",
       })
       setSubmitError(
@@ -923,11 +742,11 @@ export function SellerOnboardingWizard({
   function handleFormSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
     if (submitting || success) return
-    if (step === 1 || step === 2) {
+    if (step === 1) {
       handleNext()
       return
     }
-    if (step === 3) void handleActivate()
+    void handleFinish()
   }
 
   const errorFor = (key: string): string | null => errors[key] ?? null
@@ -936,13 +755,7 @@ export function SellerOnboardingWizard({
       store.storeAddress.trim() ||
       kyc.documentNumber.trim() ||
       kyc.rutStoragePath.trim() ||
-      hasCatalog ||
-      products.some((product) => product.title.trim()),
-  )
-
-  const storeRubroCategories = React.useMemo(
-    () => getStoreCategoriesForRubro(store.internalTaxCode),
-    [store.internalTaxCode],
+      existingProducts.length > 0,
   )
 
   function renderStoreStep(): React.JSX.Element {
@@ -969,14 +782,8 @@ export function SellerOnboardingWizard({
           description={STEP_META[1].description}
           headingRef={headingRef}
         />
-        <BitzeeHint
-          step={1}
-          progress={stepProgress}
-          pulseKey={pulseCount}
-          actionRequired={needsKycCorrection}
-        />
 
-        <div className="mt-6 grid gap-5 sm:grid-cols-2">
+        <div className="mt-6 flex flex-col gap-5">
           <TextField
             id="onboarding-store-name"
             label="Nombre del comercio"
@@ -985,11 +792,11 @@ export function SellerOnboardingWizard({
             onChange={(event) => updateStore({ storeName: event.target.value })}
             maxLength={60}
             placeholder="Ej: Café San Alberto"
-            wrapperClassName="sm:col-span-2"
           />
+
           <SelectField
             id="onboarding-rubro"
-            label="Rubro del negocio"
+            label="Actividad de tu negocio"
             value={store.internalTaxCode}
             error={errorFor("store.internalTaxCode")}
             onChange={(event) =>
@@ -997,7 +804,6 @@ export function SellerOnboardingWizard({
                 internalTaxCode: event.target.value as SellerInternalTaxCode,
               })
             }
-            wrapperClassName="sm:col-span-2"
           >
             {SELLER_RUBRO_OPTIONS.map((option) => (
               <option key={option.code} value={option.code}>
@@ -1006,7 +812,7 @@ export function SellerOnboardingWizard({
             ))}
           </SelectField>
 
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
+          <div className="flex flex-col gap-1.5">
             <span id={municipalityLabelId} className={LABEL_CLASS}>
               Departamento y municipio
             </span>
@@ -1014,7 +820,7 @@ export function SellerOnboardingWizard({
               open={locationOpen}
               onOpenChange={setLocationOpen}
               title="Ubicación del comercio"
-              description="Elige el municipio oficial donde atiende tu comercio."
+              description="Elige el municipio donde atiende tu comercio."
               trigger={
                 <button
                   type="button"
@@ -1028,14 +834,14 @@ export function SellerOnboardingWizard({
                   className={cn(
                     FIELD_CLASS,
                     "flex items-center justify-between gap-2 text-left",
-                    municipalityError && "border-destructive/80",
+                    municipalityError && "border-destructive/60",
                   )}
                 >
                   <span
                     id={municipalityValueId}
                     className={cn(
                       "min-w-0 truncate",
-                      !municipalityLabel && "text-muted-foreground/65",
+                      !municipalityLabel && "text-muted-foreground/60",
                     )}
                   >
                     {municipalityLabel || "Selecciona departamento y municipio"}
@@ -1070,14 +876,14 @@ export function SellerOnboardingWizard({
               <p id={municipalityHintId} className={HINT_CLASS}>
                 {store.city && !store.municipality
                   ? `Antes registraste "${store.city}". Elige el municipio oficial para que te encuentren cerca.`
-                  : "Busca y selecciona el municipio donde atiende tu comercio."}
+                  : "Busca y selecciona el municipio donde atiende tu negocio."}
               </p>
             )}
           </div>
 
           <TextField
             id="onboarding-address"
-            label="Dirección del comercio"
+            label="Dirección física"
             value={store.storeAddress}
             error={errorFor("store.storeAddress")}
             onChange={(event) =>
@@ -1086,8 +892,8 @@ export function SellerOnboardingWizard({
             autoComplete="street-address"
             maxLength={180}
             placeholder="Calle 10 # 5-20, local 2"
-            wrapperClassName="sm:col-span-2"
           />
+
           <TextField
             id="onboarding-neighborhood"
             label="Barrio o sector"
@@ -1098,8 +904,8 @@ export function SellerOnboardingWizard({
             }
             maxLength={80}
             placeholder="Ej: Chapinero"
-            wrapperClassName="sm:col-span-2"
           />
+
           <SegmentedPills<"30" | "45" | "180">
             id="onboarding-prep"
             label="Tiempo estimado de preparación"
@@ -1112,12 +918,11 @@ export function SellerOnboardingWizard({
                 prepTimeMinutes: toPrepMinutes(Number(selected)),
               })
             }
-            wrapperClassName="sm:col-span-2"
           />
         </div>
 
         <details
-          className="mt-6 border-t border-border/50 pt-4"
+          className="mt-6 border-t border-white/[0.08] pt-4"
           open={storeOptionalOpen || optionalHasErrors}
           onToggle={(event) => {
             const isOpen = event.currentTarget.open
@@ -1126,11 +931,31 @@ export function SellerOnboardingWizard({
             )
           }}
         >
-          <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground">
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-            Logo, portada y descripción (opcional)
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground">
+            <span>Descripción, logo y portada</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>Opcional</span>
+              <ChevronDown
+                className={cn(
+                  "h-4 w-4 transition-transform duration-200",
+                  (storeOptionalOpen || optionalHasErrors) && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </span>
           </summary>
-          <div className="grid gap-5 pt-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-5 pt-4">
+            <TextareaField
+              id="onboarding-description"
+              label="Descripción breve"
+              value={store.description}
+              error={errorFor("store.description")}
+              onChange={(event) =>
+                updateStore({ description: event.target.value })
+              }
+              maxLength={400}
+              placeholder="Qué vendes, horarios o zona de entrega."
+            />
             <TextField
               id="onboarding-logo"
               label="URL del logo"
@@ -1151,25 +976,21 @@ export function SellerOnboardingWizard({
               inputMode="url"
               placeholder="https://…"
             />
-            <TextareaField
-              id="onboarding-description"
-              label="Descripción breve"
-              value={store.description}
-              error={errorFor("store.description")}
-              onChange={(event) =>
-                updateStore({ description: event.target.value })
-              }
-              maxLength={400}
-              placeholder="Qué vendes, horarios o cobertura."
-              wrapperClassName="sm:col-span-2"
-            />
           </div>
         </details>
+
+        <BitzeeHint
+          step={1}
+          hasCatalog={hasExistingProducts}
+          progress={stepProgress}
+          pulseKey={bitzeePulseKey}
+          actionRequired={false}
+        />
       </>
     )
   }
 
-  function renderKycStep(): React.JSX.Element {
+  function renderIdentityStep(): React.JSX.Element {
     return (
       <>
         <StepHeading
@@ -1177,19 +998,13 @@ export function SellerOnboardingWizard({
           description={STEP_META[2].description}
           headingRef={headingRef}
         />
-        <BitzeeHint
-          step={2}
-          progress={stepProgress}
-          pulseKey={pulseCount}
-          actionRequired={needsKycCorrection}
-        />
 
         <div className="mt-6 flex flex-col gap-6">
           <KycStatusNote
             status={currentKycStatus}
             actionRequiredFields={actionRequiredFields}
           />
-          {!kycCleared && (
+          {!kycCleared ? (
             <KycForm
               value={kyc}
               onChange={updateKyc}
@@ -1202,479 +1017,135 @@ export function SellerOnboardingWizard({
               existingSplitAccountMasked={existingSplitAccountMasked}
               onMilestonePulse={bumpPulse}
             />
-          )}
+          ) : null}
         </div>
-      </>
-    )
-  }
 
-  function renderExistingProducts(): React.JSX.Element {
-    return (
-      <div className="mt-6">
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          {hasExistingProducts
-            ? "Estos productos ya hacen parte de tu catálogo. Puedes continuar sin volver a cargarlos."
-            : "Estos productos están guardados, pero ninguno está visible. Agrega al menos un producto nuevo para continuar."}
-        </p>
-        <ul className="mt-4 divide-y divide-border/50 rounded-xl border border-border/50 bg-card/40 px-4">
-          {existingProducts.map((product) => (
-            <li
-              key={product.id}
-              className="flex items-start justify-between gap-4 py-3"
-            >
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-foreground">
-                  {product.title}
-                </p>
-                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                  {product.active ? "Visible en tu tienda" : "Oculto en tu tienda"}{" "}
-                  · {product.stock} en inventario
-                </p>
-              </div>
-              <p className="shrink-0 text-sm tabular-nums text-foreground">
-                {formatCopFromCents(product.priceCents)}
-              </p>
-            </li>
-          ))}
-        </ul>
-      </div>
-    )
-  }
-
-  function renderProductFields(): React.JSX.Element {
-    return (
-      <div className="mt-6 flex flex-col gap-8">
-        {products.map((product, index) => {
-          const optionalError = [
-            "description",
-            "imageUrl",
-            "sku",
-            "category",
-          ].some((field) => errors[`products.${index}.${field}`])
-          const productLabel =
-            index === 0 ? "Producto inicial" : `Producto ${index + 1}`
-
-          return (
-            <section
-              key={product.id}
-              aria-label={productLabel}
-              className={cn(index > 0 && "border-t border-border/50 pt-6")}
-            >
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <h4 className="text-sm font-medium text-foreground">
-                  {productLabel}
-                </h4>
-                {products.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setProducts((current) =>
-                        current.filter(
-                          (_, productIndex) => productIndex !== index,
-                        ),
-                      )
-                    }
-                    aria-label={`Eliminar ${product.title.trim() || "producto"}`}
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <div className="grid gap-5 sm:grid-cols-2">
-                <TextField
-                  id={`product-${product.id}-title`}
-                  label="Nombre del producto"
-                  value={product.title}
-                  error={errorFor(`products.${index}.title`)}
-                  onChange={(event) =>
-                    updateProduct(index, { title: event.target.value })
-                  }
-                  maxLength={120}
-                  placeholder="Ej: Café molido de origen"
-                />
-                <TextField
-                  id={`product-${product.id}-variant`}
-                  label="Variante (opcional)"
-                  value={product.variant}
-                  error={errorFor(`products.${index}.variant`)}
-                  onChange={(event) =>
-                    updateProduct(index, { variant: event.target.value })
-                  }
-                  maxLength={60}
-                  placeholder="Ej: 500 g, Talla M, 1 L"
-                  hint="Ayuda a diferenciar presentaciones del mismo producto."
-                />
-                <TextField
-                  id={`product-${product.id}-price`}
-                  label="Precio (COP)"
-                  value={product.priceCop}
-                  error={errorFor(`products.${index}.priceCop`)}
-                  onChange={(event) =>
-                    updateProduct(index, {
-                      priceCop: event.target.value.replace(/\D/g, ""),
-                    })
-                  }
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  placeholder="12000"
-                  hint={formatPriceHint(product.priceCop)}
-                />
-                <TextField
-                  id={`product-${product.id}-stock`}
-                  label="Inventario disponible"
-                  value={product.stock}
-                  error={errorFor(`products.${index}.stock`)}
-                  onChange={(event) =>
-                    updateProduct(index, {
-                      stock: event.target.value.replace(/[^\d]/g, ""),
-                    })
-                  }
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  placeholder="10"
-                />
-              </div>
-
-              {storeRubroCategories.length > 0 && (
-                <div className="mt-5 flex flex-col gap-2">
-                  <span className={LABEL_CLASS}>
-                    Categoría en tu tienda (opcional)
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {storeRubroCategories.map((categoryLabel) => {
-                      const selected = product.category === categoryLabel
-                      return (
-                        <button
-                          key={categoryLabel}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => {
-                            updateProduct(index, {
-                              category: selected ? "" : categoryLabel,
-                            })
-                            if (!selected) {
-                              bumpPulse(`cat-${index}-${categoryLabel}`)
-                            }
-                          }}
-                          className={cn(
-                            "inline-flex min-h-11 items-center rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:border-accent/80",
-                            selected
-                              ? "border-accent/70 bg-accent/15 text-foreground"
-                              : "border-border/60 bg-card/45 text-muted-foreground hover:border-border hover:text-foreground",
-                          )}
-                        >
-                          {categoryLabel}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <details
-                className="mt-4"
-                open={Boolean(expandedProducts[product.id]) || optionalError}
-                onToggle={(event) => {
-                  const isOpen = event.currentTarget.open
-                  setExpandedProducts((current) =>
-                    current[product.id] === isOpen
-                      ? current
-                      : { ...current, [product.id]: isOpen },
-                  )
-                }}
-              >
-                <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground">
-                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                  Descripción, imagen y SKU (opcional)
-                </summary>
-                <div className="grid gap-5 pb-1 pt-3 sm:grid-cols-2">
-                  <TextareaField
-                    id={`product-${product.id}-description`}
-                    label="Descripción"
-                    value={product.description}
-                    error={errorFor(`products.${index}.description`)}
-                    onChange={(event) =>
-                      updateProduct(index, {
-                        description: event.target.value,
-                      })
-                    }
-                    maxLength={800}
-                    placeholder="Presentación, peso, marca o detalles útiles."
-                    wrapperClassName="sm:col-span-2"
-                  />
-                  <TextField
-                    id={`product-${product.id}-image`}
-                    label="URL de imagen"
-                    value={product.imageUrl}
-                    error={errorFor(`products.${index}.imageUrl`)}
-                    onChange={(event) =>
-                      updateProduct(index, { imageUrl: event.target.value })
-                    }
-                    inputMode="url"
-                    placeholder="https://…"
-                  />
-                  <TextField
-                    id={`product-${product.id}-sku`}
-                    label="SKU"
-                    value={product.sku}
-                    error={errorFor(`products.${index}.sku`)}
-                    onChange={(event) =>
-                      updateProduct(index, { sku: event.target.value })
-                    }
-                    maxLength={40}
-                    placeholder="Opcional"
-                  />
-                  <TextField
-                    id={`product-${product.id}-category`}
-                    label="Categoría personalizada"
-                    value={product.category}
-                    error={errorFor(`products.${index}.category`)}
-                    onChange={(event) =>
-                      updateProduct(index, { category: event.target.value })
-                    }
-                    maxLength={60}
-                    placeholder="O escribe otra categoría para tu tienda"
-                    wrapperClassName="sm:col-span-2"
-                  />
-                </div>
-              </details>
-            </section>
-          )
-        })}
-
-        {products.length < 3 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              setProducts((current) =>
-                current.length < 3 ? [...current, emptyProduct()] : current,
-              )
-              bumpPulse(`add-product-${products.length + 1}`)
-            }}
-            className="min-h-11 self-start rounded-xl border border-border/60 bg-card/45 px-4 text-foreground hover:border-accent/60 hover:bg-card/80"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Agregar otro producto
-          </Button>
-        ) : (
-          <p className={HINT_CLASS}>
-            Puedes cargar el resto de tu catálogo desde el panel del comercio.
-          </p>
-        )}
-      </div>
-    )
-  }
-
-  function renderProductsStep(): React.JSX.Element {
-    return (
-      <>
-        <StepHeading
-          title={STEP_META[3].title}
-          description={STEP_META[3].description}
-          headingRef={headingRef}
-        />
         <BitzeeHint
-          step={3}
-          hasCatalog={hasCatalog}
+          step={2}
+          hasCatalog={hasExistingProducts}
           progress={stepProgress}
-          pulseKey={pulseCount}
-          productCount={validDraftProductCount}
+          pulseKey={bitzeePulseKey}
+          actionRequired={step === 2 && needsKycCorrection}
         />
-        {hasCatalog && renderExistingProducts()}
-        {!hasExistingProducts && renderProductFields()}
       </>
     )
   }
 
   function renderSuccess(result: OnboardingSuccess): React.JSX.Element {
     const resultStatus = toBitzeeResultStatus(result.kycStatus)
-    const resultStage = result.onboardingStage
-    const isLive = resultStage === "live" || resultStatus === "verified"
+    const isLive =
+      result.onboardingStage === "live" || resultStatus === "verified"
 
-    const fiatRail = formatRailStatusLabel(result.fiatSplitStatus, "fiat")
-    const celoRail = formatRailStatusLabel(result.celoRailStatus, "celo")
-    const actionPlan = result.agentActionPlan
-
-    const title =
-      resultStatus === "verified"
-        ? "Tu comercio ya está en vivo"
-        : isLive
-          ? "Tu tienda ya es visible en LANARK"
-          : resultStatus === "pending_review" || resultStatus === "under_review"
-            ? "Recibimos tu solicitud"
-            : resultStatus === "action_required"
-              ? "Falta un ajuste para publicar"
-              : "Guardamos tu registro"
+    const title = isLive
+      ? "Tu comercio ya está listo"
+      : "Recibimos tu registro"
 
     const description =
       resultStatus === "verified"
-        ? "Tu identidad quedó verificada y tu tienda ya opera en el catálogo público."
+        ? "Tu identidad quedó verificada y tu tienda ya está disponible en LANARK."
         : isLive
-          ? "Tu catálogo ya aparece en el marketplace mientras terminamos de activar la dispersión Split en Colombia."
-          : resultStatus === "pending_review" || resultStatus === "under_review"
-            ? "Tu tienda está en preparación (staging) mientras validamos tu RUT y cuenta receptora."
-            : "Tu comercio quedó guardado en preparación. Desde el panel puedes seguir el avance."
+          ? "Tu tienda ya está activa. Puedes agregar tus productos desde tu panel cuando quieras."
+          : "Estamos revisando tu RUT y tu cuenta para pagos. Te avisaremos muy pronto."
 
-    const statusLabel =
-      resultStatus === "verified"
-        ? "Verificada"
-        : resultStatus === "pending_review"
-          ? "En revisión · prevalidada"
-          : resultStatus === "under_review"
-            ? "En revisión"
-            : resultStatus === "action_required"
-              ? "Acción requerida"
-              : "Pendiente"
+    const paymentsLabel =
+      result.fiatSplitStatus === "active" ? "Activos" : "En activación"
+
+    const catalogLabel =
+      result.productCount > 0
+        ? `${result.productCount} ${result.productCount === 1 ? "publicado" : "publicados"}`
+        : "Agrégalo desde tu panel"
+
+    const pendingShopkeeperTasks = result.agentActionPlan.filter(
+      (task) => task.owner !== "agent" && task.priority !== "low",
+    )
 
     return (
-      <div>
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-          <BitzeeResult status={resultStatus} isLive={isLive} />
-          <div>
-            <h3
-              ref={headingRef}
-              tabIndex={-1}
-              className="rounded-sm font-serif text-2xl leading-tight text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              {title}
-            </h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-              {description}
-            </p>
-          </div>
-        </div>
+      <div className="flex flex-col items-center py-4 text-center">
+        <BitzeeResult status={resultStatus} isLive={isLive} />
 
-        <dl className="mt-6 divide-y divide-border/50 rounded-xl border border-border/50 bg-card/45 px-4 text-sm">
-          <div className="flex items-center justify-between gap-4 py-3">
+        <h3
+          ref={headingRef}
+          tabIndex={-1}
+          className="mt-6 rounded-sm font-serif text-3xl leading-tight text-foreground focus-visible:outline-none"
+        >
+          {title}
+        </h3>
+        <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
+          {description}
+        </p>
+
+        <dl className="mt-8 w-full divide-y divide-white/[0.08] border-y border-white/[0.08] text-left text-sm">
+          <div className="flex items-center justify-between gap-4 py-3.5">
             <dt className="text-muted-foreground">Comercio</dt>
             <dd className="text-right font-medium text-foreground">
               {result.storeName}
             </dd>
           </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted-foreground">Catálogo</dt>
-            <dd
-              className={cn(
-                "text-right font-medium",
-                isLive ? "text-emerald-300" : "text-amber-300",
-              )}
-            >
-              {isLive
-                ? `En vivo · ${result.productCount} ${result.productCount === 1 ? "producto" : "productos"}`
-                : `En preparación (staging) · ${result.productCount} ${result.productCount === 1 ? "producto" : "productos"}`}
-            </dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted-foreground">Validación KYC</dt>
+          <div className="flex items-center justify-between gap-4 py-3.5">
+            <dt className="text-muted-foreground">Pagos en Colombia</dt>
             <dd className="text-right font-medium text-foreground">
-              {statusLabel}
+              {paymentsLabel}
             </dd>
           </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted-foreground">Riel Fiat Split (COP)</dt>
-            <dd className={cn("text-right font-medium", fiatRail.toneClass)}>
-              {fiatRail.label}
+          <div className="flex items-center justify-between gap-4 py-3.5">
+            <dt className="text-muted-foreground">Catálogo</dt>
+            <dd className="text-right font-medium text-foreground">
+              {catalogLabel}
             </dd>
           </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <dt className="text-muted-foreground">Riel Celo USDm</dt>
-            <dd className={cn("text-right font-medium", celoRail.toneClass)}>
-              {celoRail.label}
-            </dd>
-          </div>
+          {result.celoRailStatus === "active" ? (
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <dt className="text-muted-foreground">Pagos en Celo</dt>
+              <dd className="text-right font-medium text-foreground">
+                Activos
+              </dd>
+            </div>
+          ) : null}
         </dl>
 
-        {result.warning && (
+        {result.warning ? (
           <p
             role="status"
-            className="mt-5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-3 text-sm leading-relaxed text-amber-200"
+            className="mt-5 w-full text-left text-xs leading-relaxed text-muted-foreground"
           >
             {result.warning}
           </p>
-        )}
+        ) : null}
 
-        {actionPlan.length > 0 && (
-          <section
-            aria-label="Próximos pasos"
-            className="mt-6 rounded-xl border border-border/50 bg-card/35 p-4"
-          >
-            <h4 className="text-sm font-medium text-foreground">
-              Próximos pasos
-            </h4>
-            <ul className="mt-3 flex flex-col gap-2.5">
-              {actionPlan.map((task, index) => {
-                const isAgentTask = task.owner === "agent"
-                const isOptionalShopkeeper =
-                  !isAgentTask && task.priority === "low"
-                return (
-                  <li
-                    key={`${task.code}-${task.field ?? index}`}
-                    className="flex flex-col gap-1.5 rounded-lg border border-border/40 bg-background/45 px-3 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3"
-                  >
-                    <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                      {task.summary}
-                    </p>
-                    <span
-                      className={cn(
-                        "inline-flex w-fit shrink-0 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium",
-                        isAgentTask
-                          ? "border-accent/40 bg-accent/10 text-accent"
-                          : isOptionalShopkeeper
-                            ? "border-border/60 bg-secondary/60 text-muted-foreground"
-                            : "border-amber-400/45 bg-amber-500/10 text-amber-200",
-                      )}
-                    >
-                      {isAgentTask
-                        ? "Automático · LANARK"
-                        : isOptionalShopkeeper
-                          ? "Opcional · Tú"
-                          : "Tu acción"}
-                    </span>
-                  </li>
-                )
-              })}
+        {pendingShopkeeperTasks.length > 0 ? (
+          <div className="mt-5 w-full text-left">
+            <p className="text-xs font-medium text-foreground">
+              Pendiente por tu parte
+            </p>
+            <ul className="mt-2 flex flex-col gap-1.5 text-xs leading-relaxed text-muted-foreground">
+              {pendingShopkeeperTasks.map((task, index) => (
+                <li key={`${task.code}-${task.field ?? index}`}>
+                  {task.summary}
+                </li>
+              ))}
             </ul>
-          </section>
-        )}
+          </div>
+        ) : null}
 
-        <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="mt-8 flex w-full flex-col gap-2.5 sm:flex-row sm:justify-center">
           <Button
             type="button"
             onClick={() => router.push("/dashboard?onboarded=1")}
-            className="min-h-11 w-full rounded-xl bg-accent text-accent-foreground hover:bg-accent/90 sm:w-auto"
+            className="min-h-11 w-full rounded-xl bg-accent px-6 text-sm font-medium text-accent-foreground transition-transform hover:bg-accent/90 active:scale-[0.98] sm:w-auto"
           >
-            Ir al panel
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            Entrar a mi panel
           </Button>
-          {isLive && (
+          {isLive ? (
             <Button
               asChild
-              variant="outline"
-              className="min-h-11 w-full rounded-xl border-border/60 bg-card/45 sm:w-auto"
+              variant="ghost"
+              className="min-h-11 w-full rounded-xl border border-white/[0.10] bg-white/[0.025] px-5 text-sm font-medium text-foreground hover:bg-white/[0.06] sm:w-auto"
             >
               <Link href={`/store/${result.storeSlug}`}>Ver mi tienda</Link>
             </Button>
-          )}
+          ) : null}
         </div>
       </div>
-    )
-  }
-
-  function renderStep(): React.JSX.Element {
-    if (step === 1) return renderStoreStep()
-    if (step === 2) return renderKycStep()
-    if (step === 3) return renderProductsStep()
-    return success ? (
-      renderSuccess(success)
-    ) : (
-      <StepHeading
-        title={STEP_META[4].title}
-        description={STEP_META[4].description}
-        headingRef={headingRef}
-      />
     )
   }
 
@@ -1685,50 +1156,48 @@ export function SellerOnboardingWizard({
       : "onboarding-slide-backward"
 
   const stepItems: ReadonlyArray<{
-    id: 1 | 2 | 3
+    id: WizardStep
     label: string
     done: boolean
   }> = [
     { id: 1, label: STEP_META[1].shortLabel, done: step1Done },
     { id: 2, label: STEP_META[2].shortLabel, done: step2Done },
-    { id: 3, label: STEP_META[3].shortLabel, done: step3Done },
   ]
 
   return (
     <>
       <section
         aria-label="Registro de comercio"
-        className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-card/45 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"
+        className="flex flex-col gap-5 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 sm:flex-row sm:items-center sm:justify-between"
       >
         <div className="min-w-0">
           <h2 className="font-serif text-2xl leading-tight text-foreground">
             {needsKycCorrection
-              ? `Ajusta la validación de ${store.storeName.trim() || "tu comercio"}`
+              ? `Actualiza los datos de ${store.storeName.trim() || "tu comercio"}`
               : store.storeName.trim()
                 ? `Activa ${store.storeName.trim()}`
-                : "Activa tu comercio"}
+                : "Registra tu comercio"}
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
             {needsKycCorrection
-              ? "Corrige los campos señalados en el paso 2 para activar tus cobros sin perder tu tienda ni tu catálogo."
+              ? "Corrige el dato marcado para terminar de activar tus pagos."
               : normalizedStage === "staging" && kycCleared
-                ? "Tu registro ya fue recibido y está en revisión. Puedes revisar tu avance o completar tu catálogo."
-                : "Configura tu comercio, valida tu RUT y cuenta de cobro en Colombia, y publica tus primeros productos."}
+                ? "Ya recibimos tu información y está en revisión. Puedes consultar el estado de tu registro."
+                : "Configura tu negocio, sube tu RUT y elige la cuenta donde recibirás tus ventas en Colombia."}
           </p>
         </div>
         <Button
           type="button"
           onClick={() => setOpen(true)}
-          className="min-h-11 w-full shrink-0 rounded-xl bg-accent text-accent-foreground hover:bg-accent/90 sm:w-auto"
+          className="min-h-11 w-full shrink-0 rounded-xl bg-accent px-5 text-sm font-medium text-accent-foreground transition-transform hover:bg-accent/90 active:scale-[0.98] sm:w-auto"
         >
           {success
             ? "Ver resultado"
             : needsKycCorrection
-              ? "Corregir validación"
+              ? "Corregir datos"
               : hasStarted
                 ? "Continuar registro"
                 : "Comenzar registro"}
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
         </Button>
       </section>
 
@@ -1744,48 +1213,48 @@ export function SellerOnboardingWizard({
             if (submitting) event.preventDefault()
           }}
         >
-          <header className="shrink-0 border-b border-border/50 bg-background/85 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-md sm:px-6 sm:pt-4">
-            <div className="flex min-h-12 items-center justify-between gap-4">
-              <div className="min-w-0">
-                <DialogTitle className="font-serif text-xl font-normal leading-tight text-foreground">
-                  Registro de comercio
-                </DialogTitle>
-                <DialogDescription className="sr-only">
-                  Completa los datos del comercio, la validación y tus productos.
-                </DialogDescription>
+          <header className="shrink-0 border-b border-white/[0.08] bg-background/90 backdrop-blur-md">
+            {!success ? (
+              <div className="h-[2px] w-full bg-white/[0.06]">
+                <div
+                  className="h-full bg-accent transition-all duration-300"
+                  style={{ width: step === 1 ? "50%" : "100%" }}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() => handleOpenChange(false)}
-                disabled={submitting}
-                aria-label="Cerrar registro"
-                className="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
+            ) : null}
 
-            {step < 4 && !success ? (
-              <div className="mt-2 flex flex-col gap-2.5">
-                <div className="h-1 w-full overflow-hidden rounded-full bg-secondary/70">
-                  <div
-                    className="h-full rounded-full bg-accent transition-all duration-300"
-                    style={{
-                      width: `${Math.max(12, Math.round((step / 3) * 100))}%`,
-                    }}
-                  />
+            <div className="px-5 pb-3.5 pt-[max(0.875rem,env(safe-area-inset-top))] sm:px-6 sm:pt-4">
+              <div className="flex min-h-11 items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <DialogTitle className="font-serif text-xl font-normal leading-tight text-foreground">
+                    Registro de comercio
+                  </DialogTitle>
+                  <DialogDescription className="sr-only">
+                    Completa los datos de tu negocio, tu identidad y la cuenta
+                    para recibir tus pagos.
+                  </DialogDescription>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => handleOpenChange(false)}
+                  disabled={submitting}
+                  aria-label="Cerrar registro"
+                  className="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-white/40 disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+
+              {!success ? (
                 <nav
                   aria-label="Pasos del registro"
-                  className="flex items-center gap-2"
+                  className="mt-2 flex items-center gap-5"
                 >
                   {stepItems.map((item) => {
                     const isCurrent = step === item.id
                     const canJump =
                       !submitting &&
-                      (item.id < step ||
-                        (item.id === 2 && step1Done) ||
-                        (item.id === 3 && step1Done && step2Done))
+                      (item.id < step || (item.id === 2 && step1Done))
                     return (
                       <button
                         key={item.id}
@@ -1793,31 +1262,30 @@ export function SellerOnboardingWizard({
                         disabled={!canJump || isCurrent}
                         onClick={() => {
                           if (canJump && !isCurrent) {
-                            goToStep(item.id)
+                            navigateToStep(item.id)
                           }
                         }}
                         className={cn(
-                          "inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                          "inline-flex min-h-9 items-center gap-2 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40",
                           isCurrent
-                            ? "bg-accent/15 text-foreground"
-                            : item.done
-                              ? "text-emerald-300 hover:bg-secondary/60"
-                              : "text-muted-foreground",
-                          !canJump && !isCurrent && "cursor-default opacity-60",
+                            ? "text-foreground"
+                            : canJump
+                              ? "text-muted-foreground hover:text-foreground"
+                              : "cursor-default text-muted-foreground/60",
                         )}
                       >
                         <span
                           className={cn(
-                            "flex h-4 w-4 items-center justify-center rounded-full text-[11px]",
-                            isCurrent
+                            "flex h-4 w-4 items-center justify-center rounded-full text-[11px] font-medium transition-colors",
+                            item.done && !isCurrent
                               ? "bg-accent text-accent-foreground"
-                              : item.done
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : "bg-secondary text-muted-foreground",
+                              : isCurrent
+                                ? "bg-foreground text-background"
+                                : "bg-white/[0.08] text-muted-foreground",
                           )}
                         >
                           {item.done && !isCurrent ? (
-                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <Check className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />
                           ) : (
                             item.id
                           )}
@@ -1827,8 +1295,8 @@ export function SellerOnboardingWizard({
                     )
                   })}
                 </nav>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
 
             <p className="sr-only" aria-live="polite" aria-atomic="true">
               {announcement}
@@ -1845,16 +1313,16 @@ export function SellerOnboardingWizard({
               onTouchStart={handleTouchStart}
               onTouchEnd={handleTouchEnd}
               className={cn(
-                "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-6 sm:px-6",
+                "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-5 py-6 sm:px-6",
                 success
                   ? "pb-[max(1.5rem,env(safe-area-inset-bottom))]"
                   : "pb-8",
               )}
             >
-              {submitError && !success && (
+              {submitError && !success ? (
                 <div
                   role="alert"
-                  className="mb-5 flex items-start gap-2.5 rounded-xl border border-destructive/50 bg-destructive/10 px-3.5 py-3 text-sm leading-relaxed text-destructive"
+                  className="mb-5 flex items-start gap-2.5 rounded-xl border border-destructive/40 bg-white/[0.025] px-3.5 py-3 text-sm leading-relaxed text-destructive"
                 >
                   <AlertCircle
                     className="mt-0.5 h-4 w-4 shrink-0"
@@ -1862,49 +1330,48 @@ export function SellerOnboardingWizard({
                   />
                   <span>{submitError}</span>
                 </div>
+              ) : null}
+
+              {success ? (
+                <div key="complete" className="onboarding-slide-forward">
+                  {renderSuccess(success)}
+                </div>
+              ) : (
+                <div key={step} className={slideClass}>
+                  {step === 1 ? renderStoreStep() : renderIdentityStep()}
+                </div>
               )}
-              <div key={step} className={slideClass}>
-                {renderStep()}
-              </div>
             </div>
 
-            {!success && step < 4 && (
-              <footer className="shrink-0 border-t border-border/50 bg-background/85 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:px-6">
+            {!success ? (
+              <footer className="shrink-0 border-t border-white/[0.08] bg-background/90 px-5 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-3.5 backdrop-blur-md sm:px-6">
                 <div className="flex items-center justify-between gap-3">
-                  {step > 1 ? (
+                  {step === 2 ? (
                     <Button
                       type="button"
                       variant="ghost"
-                      onClick={() => goToStep((step - 1) as 1 | 2)}
+                      onClick={() => navigateToStep(1)}
                       disabled={submitting}
-                      className="min-h-11 shrink-0 rounded-xl px-3.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+                      className="min-h-11 shrink-0 rounded-xl px-4 text-sm font-medium text-muted-foreground hover:bg-white/[0.05] hover:text-foreground"
                     >
-                      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                       Atrás
                     </Button>
                   ) : null}
 
-                  {step < 3 ? (
-                    <Button
-                      type="submit"
-                      disabled={submitting}
-                      className="min-h-11 w-full rounded-xl bg-accent text-accent-foreground hover:bg-accent/90 sm:ml-auto sm:w-auto sm:min-w-40"
-                    >
-                      Continuar
-                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                    </Button>
-                  ) : (
-                    <Button
-                      type="submit"
-                      disabled={submitting}
-                      className="min-h-11 w-full rounded-xl bg-accent text-accent-foreground hover:bg-accent/90 sm:ml-auto sm:w-auto sm:min-w-44"
-                    >
-                      {submitting ? "Enviando…" : "Activar mi comercio"}
-                    </Button>
-                  )}
+                  <Button
+                    type="submit"
+                    disabled={submitting}
+                    className="min-h-11 w-full rounded-xl bg-accent px-6 text-sm font-medium text-accent-foreground transition-transform hover:bg-accent/90 active:scale-[0.98] sm:ml-auto sm:w-auto sm:min-w-40"
+                  >
+                    {step === 1
+                      ? "Continuar"
+                      : submitting
+                        ? "Guardando…"
+                        : "Finalizar registro"}
+                  </Button>
                 </div>
               </footer>
-            )}
+            ) : null}
           </form>
         </DialogContent>
       </Dialog>

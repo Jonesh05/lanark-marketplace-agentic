@@ -11,12 +11,12 @@ import { cn } from "@/lib/utils"
  * focus, keeps a 44px+ touch target (`min-h-11`), and uses soft native radii.
  */
 export const FIELD_CLASS =
-  "min-h-11 w-full rounded-xl border border-border/60 bg-card/50 px-3.5 py-2.5 text-base text-foreground placeholder:text-muted-foreground/65 transition-colors focus-visible:outline-none focus-visible:border-accent/70 disabled:cursor-not-allowed disabled:opacity-50"
+  "min-h-11 w-full rounded-xl border border-border/60 bg-white/[0.03] px-3.5 py-2.5 text-base text-foreground placeholder:text-muted-foreground/60 transition-colors focus-visible:outline-none focus-visible:border-white/35 disabled:cursor-not-allowed disabled:opacity-50"
 
 export const LABEL_CLASS = "text-sm font-medium text-foreground"
 export const HINT_CLASS = "text-xs leading-relaxed text-muted-foreground"
 export const ERROR_CLASS = "text-xs leading-relaxed text-destructive"
-export const ATTENTION_CLASS = "text-xs leading-relaxed text-amber-300"
+export const ATTENTION_CLASS = "text-xs leading-relaxed text-foreground/80"
 
 export interface FieldProps {
   label: string
@@ -133,9 +133,9 @@ export function TextField({
         className={cn(
           FIELD_CLASS,
           error
-            ? "border-destructive/80 focus-visible:border-destructive"
+            ? "border-destructive/60 focus-visible:border-destructive"
             : attention
-              ? "border-amber-400/70 bg-amber-500/5 focus-visible:border-amber-300"
+              ? "border-white/30 focus-visible:border-white/45"
               : null,
           className,
         )}
@@ -200,9 +200,9 @@ export function SelectField({
             FIELD_CLASS,
             "cursor-pointer appearance-none pr-10",
             error
-              ? "border-destructive/80 focus-visible:border-destructive"
+              ? "border-destructive/60 focus-visible:border-destructive"
               : attention
-                ? "border-amber-400/70 bg-amber-500/5 focus-visible:border-amber-300"
+                ? "border-white/30 focus-visible:border-white/45"
                 : null,
             className,
           )}
@@ -283,9 +283,9 @@ export function TextareaField({
           FIELD_CLASS,
           "min-h-24 resize-y py-2.5",
           error
-            ? "border-destructive/80 focus-visible:border-destructive"
+            ? "border-destructive/60 focus-visible:border-destructive"
             : attention
-              ? "border-amber-400/70 bg-amber-500/5 focus-visible:border-amber-300"
+              ? "border-white/30 focus-visible:border-white/45"
               : null,
           className,
         )}
@@ -353,12 +353,12 @@ export function SegmentedPills<T extends string>({
 
   const layoutClass =
     layout === "grid-2"
-      ? "grid grid-cols-2 gap-2"
+      ? "grid grid-cols-2 gap-1"
       : layout === "grid-3"
-        ? "grid grid-cols-3 gap-2"
+        ? "grid grid-cols-3 gap-1"
         : layout === "grid-4"
-          ? "grid grid-cols-4 gap-2"
-          : "flex flex-wrap gap-2"
+          ? "grid grid-cols-4 gap-1"
+          : "flex flex-wrap gap-1"
 
   return (
     <div className={cn("flex flex-col gap-1.5", wrapperClassName)}>
@@ -372,7 +372,16 @@ export function SegmentedPills<T extends string>({
         aria-labelledby={label ? labelId : undefined}
         aria-invalid={Boolean(error)}
         aria-describedby={describedBy}
-        className={cn(layoutClass, className)}
+        className={cn(
+          "rounded-xl border bg-white/[0.04] p-1 transition-colors",
+          error
+            ? "border-destructive/60"
+            : attention
+              ? "border-white/30"
+              : "border-white/[0.07]",
+          layoutClass,
+          className,
+        )}
       >
         {options.map((option) => {
           const isSelected = option.value === value
@@ -394,15 +403,11 @@ export function SegmentedPills<T extends string>({
                 }
               }}
               className={cn(
-                "inline-flex min-h-11 items-center justify-center rounded-full border px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-accent/80",
+                "inline-flex min-h-10 items-center justify-center rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white/40",
                 isSelected
-                  ? "border-accent/70 bg-accent/15 text-foreground"
-                  : error
-                    ? "border-destructive/60 bg-card/45 text-muted-foreground hover:border-destructive hover:text-foreground"
-                    : attention
-                      ? "border-amber-400/60 bg-amber-500/5 text-foreground hover:border-amber-300"
-                      : "border-border/60 bg-card/45 text-muted-foreground hover:border-border hover:text-foreground",
-                isDisabled && "cursor-not-allowed opacity-40 hover:border-border/60",
+                  ? "bg-white/[0.12] text-foreground shadow-sm"
+                  : "bg-transparent text-muted-foreground hover:text-foreground",
+                isDisabled && "cursor-not-allowed opacity-40 hover:text-muted-foreground",
               )}
             >
               <span className="truncate">{option.label}</span>
@@ -433,6 +438,8 @@ export interface ToggleConsentProps {
   onChange: (checked: boolean) => void
   title: React.ReactNode
   description?: React.ReactNode
+  actionLabel?: string
+  onAction?: () => void
   error?: string | null
   hint?: string | null
   attention?: boolean
@@ -447,6 +454,8 @@ export function ToggleConsent({
   onChange,
   title,
   description,
+  actionLabel,
+  onAction,
   error,
   hint,
   attention = false,
@@ -470,50 +479,67 @@ export function ToggleConsent({
 
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
-      <label
-        htmlFor={id}
+      <div
         className={cn(
-          "flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors",
-          checked
-            ? "border-accent/60 bg-accent/10"
-            : error
-              ? "border-destructive/75 bg-destructive/5"
-              : attention
-                ? "border-amber-400/70 bg-amber-500/5"
-                : "border-border/60 bg-card/45 hover:border-border",
-          disabled && "cursor-not-allowed opacity-55",
+          "rounded-xl border bg-white/[0.025] transition-colors",
+          error
+            ? "border-destructive/60 hover:border-destructive/80"
+            : attention
+              ? "border-white/30 hover:border-white/45"
+              : "border-white/[0.08] hover:border-white/25",
+          disabled && "opacity-55 hover:border-white/[0.08]",
         )}
       >
-        <input
+        <button
           id={id}
-          type="checkbox"
-          checked={checked}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.checked)}
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
           aria-invalid={Boolean(error)}
           aria-describedby={describedBy}
-          className="peer sr-only"
-        />
-        <span
-          aria-hidden="true"
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) {
+              onChange(!checked)
+            }
+          }}
           className={cn(
-            "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-lg border transition-colors peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent",
-            checked
-              ? "border-accent bg-accent text-accent-foreground"
-              : "border-border/80 bg-background/70 text-transparent",
+            "flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-xl px-3.5 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white/40",
+            disabled && "cursor-not-allowed",
           )}
         >
-          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-        </span>
-        <span className="min-w-0 flex-1 text-sm leading-relaxed text-foreground">
-          <span className="block font-medium text-foreground">{title}</span>
-          {description ? (
-            <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-              {description}
-            </span>
-          ) : null}
-        </span>
-      </label>
+          <span
+            aria-hidden="true"
+            className={cn(
+              "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors",
+              checked
+                ? "border-accent bg-accent text-accent-foreground"
+                : "border-white/25 bg-transparent text-transparent",
+            )}
+          >
+            <Check className="h-3 w-3 stroke-[2.75]" />
+          </span>
+          <span className="min-w-0 flex-1 text-sm leading-relaxed text-foreground">
+            <span className="block font-medium text-foreground">{title}</span>
+            {description ? (
+              <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                {description}
+              </span>
+            ) : null}
+          </span>
+        </button>
+        {actionLabel && onAction ? (
+          <div className="-mt-1 pb-3 pl-[46px] pr-3.5">
+            <button
+              type="button"
+              onClick={onAction}
+              className="inline-flex items-center text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
+            >
+              {actionLabel}
+            </button>
+          </div>
+        ) : null}
+      </div>
       {error ? (
         <p id={errorId} className={ERROR_CLASS}>
           {error}

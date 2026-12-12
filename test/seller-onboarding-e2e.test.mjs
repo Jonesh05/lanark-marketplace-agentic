@@ -1658,4 +1658,26 @@ describe("seller onboarding progressive KYC, rails, pricing & geo rules", () => 
     }
     assert.deepEqual(resolveColombiaHomeRegion(colombianEdge, ["Soacha"]), colombianEdge)
   })
+
+  it("defers initial catalog creation cleanly with listing.mode='defer' while activating store and KYC", async () => {
+    const db = createStatefulOnboardingDb()
+    const payload = validCanonicalPayload({
+      listing: { mode: "defer" },
+    })
+
+    const result = await runOnboarding(payload, db, {
+      requestIp: "181.55.12.9",
+      verifyRutObjectExists: async () => true,
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(result.kycStatus, "pending_review")
+    assert.equal(result.onboardingStage, "live")
+    assert.equal(result.publiclyVisible, true)
+    assert.equal(result.productCount, 0)
+    assert.deepEqual(result.createdProductIds, [])
+    assert.equal(db.state.products.length, 0)
+    assert.equal(db.state.stores.length, 1)
+    assert.equal(db.state.store_kyc_records.length, 1)
+  })
 })

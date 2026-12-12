@@ -65,55 +65,31 @@ function stageForStep(step: BitzeeHintStep): BitzeeStage {
 
 function hintFor({
   step,
-  hasCatalog = false,
   actionRequired = false,
-  productCount,
 }: BitzeeHintProps): HintCopy {
   if (step === 1) {
     return {
-      phrase: "Puedes actualizar estos datos más adelante desde tu panel.",
-      tip: "Usa el nombre con el que tus clientes reconocen el negocio.",
+      phrase: "Podrás cambiar el nombre o la dirección cuando quieras.",
+      tip: "Usa el nombre con el que te conocen tus clientes.",
     }
   }
 
   if (step === 2) {
     if (actionRequired) {
       return {
-        phrase: "Revisa el campo señalado para completar tu verificación.",
-        tip: "Al corregirlo, tu registro vuelve a evaluación automáticamente.",
+        phrase: "Corrige el dato marcado abajo y vuelve a enviar.",
+        tip: "Tu comercio sigue intacto; solo actualizamos ese campo.",
       }
     }
     return {
-      phrase: "Tus datos validan tu identidad y protegen cada cobro.",
-      tip: "El documento viaja cifrado y no se guarda en este navegador.",
-    }
-  }
-
-  if (hasCatalog) {
-    return {
-      phrase: "Piensa en lo que tus clientes buscan primero.",
-      tip: "Un título claro y un inventario al día venden más que una lista larga.",
-    }
-  }
-
-  const draftedCount = clampProductCount(productCount, false)
-  if (draftedCount >= 3) {
-    return {
-      phrase: "Ya tienes tres productos listos para estrenar tu vitrina.",
-      tip: "Puedes sumar más referencias o ajustar precios desde tu panel.",
-    }
-  }
-
-  if (draftedCount >= 2) {
-    return {
-      phrase: "Buen ritmo: con tus primeros productos la vitrina ya toma forma.",
-      tip: "Usa precios en pesos enteros y el inventario que tienes disponible.",
+      phrase: "Validamos tu negocio una sola vez para enviarte tus ventas.",
+      tip: "Tus documentos permanecen privados y cifrados.",
     }
   }
 
   return {
-    phrase: "Agrega un producto claro y con inventario real para empezar.",
-    tip: "Usa un título que una persona reconocería al buscarlo.",
+    phrase: "Agrega tus productos cuando estés listo desde tu panel.",
+    tip: "Empieza por lo que más buscan tus clientes.",
   }
 }
 

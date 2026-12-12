@@ -2245,6 +2245,7 @@ export async function completeSellerOnboardingUseCase(
   // 8. Validate the listing mode against the real active catalog BEFORE any
   //    write. No store/profile/KYC/product write may happen before this point.
   let keepExistingCatalog: OnboardingCatalogProduct[] | null = null
+  let deferredActiveCatalogCount = 0
 
   if (listing.mode === "keep-existing") {
     if (existingStore === null) {
@@ -2289,6 +2290,27 @@ export async function completeSellerOnboardingUseCase(
     }
 
     keepExistingCatalog = catalogRes.snapshot.products
+  } else if (listing.mode === "defer") {
+    if (existingStore !== null) {
+      const catalogRes = await readOnboardingCatalogSnapshot({
+        client: deps.userSupabase,
+        userId,
+        storeId: existingStore.id,
+        includeIdempotencyKeys: false,
+      })
+      if (!catalogRes.ok) {
+        console.error("[seller-onboarding] catalog preflight failed", {
+          code: catalogRes.error.code ?? null,
+        })
+        return {
+          ok: false,
+          error: "No pudimos verificar el catálogo activo de tu tienda. Inténtalo de nuevo.",
+          step: 3,
+          code: "catalog_unavailable",
+        }
+      }
+      deferredActiveCatalogCount = catalogRes.snapshot.products.length
+    }
   } else if (listingCreate !== null) {
     const catalogRes = await readOnboardingCatalogSnapshot({
       client: deps.userSupabase,
@@ -2571,6 +2593,25 @@ export async function completeSellerOnboardingUseCase(
       agentActionPlan,
       productCount: activeCatalog.length,
       createdProductIds: activeCatalog.map((product) => product.id),
+      ...(kycWarning ? { warning: kycWarning } : {}),
+    }
+  }
+
+  if (listing.mode === "defer") {
+    return {
+      ok: true,
+      storeId,
+      storeSlug,
+      storeName: store.storeName,
+      kycStatus,
+      kycTier,
+      publiclyVisible,
+      onboardingStage,
+      celoRailStatus,
+      fiatSplitStatus,
+      agentActionPlan,
+      productCount: deferredActiveCatalogCount,
+      createdProductIds: [],
       ...(kycWarning ? { warning: kycWarning } : {}),
     }
   }

@@ -38,15 +38,15 @@ export const ONBOARDING_STEPS: readonly [
     shortLabel: "Comercio",
     bitzeeStage: "seed",
     subtitle:
-      "Cuéntanos cómo se llama tu negocio, qué vendes y desde dónde operas en Colombia.",
+      "Cuéntanos cómo se llama tu negocio, qué vendes y dónde atiendes en Colombia.",
   },
   {
     id: 2,
-    title: "Validación KYC",
-    shortLabel: "KYC",
+    title: "Identidad y pagos",
+    shortLabel: "Identidad",
     bitzeeStage: "shield",
     subtitle:
-      "Verifica tu identidad de forma sencilla y define la billetera donde recibirás tus pagos.",
+      "Confirma quién eres y elige la cuenta o billetera donde recibirás tus ventas.",
   },
   {
     id: 3,
@@ -54,15 +54,15 @@ export const ONBOARDING_STEPS: readonly [
     shortLabel: "Productos",
     bitzeeStage: "prism",
     subtitle:
-      "Publica tus primeros 1 a 3 productos con precio en COP e inventario real.",
+      "Publica tus primeros productos ahora o arma tu catálogo después desde tu panel.",
   },
   {
     id: 4,
-    title: "¡Tienda en vivo!",
-    shortLabel: "En vivo",
+    title: "¡Todo listo!",
+    shortLabel: "Listo",
     bitzeeStage: "beacon",
     subtitle:
-      "Revisa el estado de verificación de tu comercio y prepara tu catálogo para vender.",
+      "Revisa el estado de tu comercio y da el siguiente paso para empezar a vender.",
   },
 ] as const
 
@@ -1164,8 +1164,10 @@ export const SellerOnboardingKycDecisionSchema = z.discriminatedUnion("mode", [
 /**
  * Canonical catalog decision for the single public onboarding action.
  *
- * `create` is the only branch that inserts initial products. `keep-existing`
- * keeps the merchant's current active catalog and never inserts products.
+ * - `create` is the only branch that inserts initial products.
+ * - `keep-existing` keeps the merchant's current active catalog and never inserts products.
+ * - `defer` defers initial catalog creation to the Dashboard; it never requires
+ *   existing products and never inserts products.
  */
 export const SellerOnboardingListingDecisionSchema = z.discriminatedUnion("mode", [
   z.object({
@@ -1175,6 +1177,9 @@ export const SellerOnboardingListingDecisionSchema = z.discriminatedUnion("mode"
   }),
   z.object({
     mode: z.literal("keep-existing"),
+  }),
+  z.object({
+    mode: z.literal("defer"),
   }),
 ])
 
