@@ -823,10 +823,25 @@ export const SellerSplitPayoutSchema = z
       .max(120, "El nombre del titular no debe superar 120 caracteres."),
   })
   .superRefine((data, ctx) => {
+    const entity = findSplitPayoutEntity(data.entityCode)
+    if (entity?.isDigitalWallet && data.accountType === "corriente") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["accountType"],
+        message:
+          "Para billeteras digitales (Nequi, Daviplata, Movii, RappiPay o Dale!) selecciona 'billetera digital'.",
+      })
+    } else if (entity && !entity.isDigitalWallet && data.accountType === "billetera_digital") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["accountType"],
+        message:
+          "Para cuentas bancarias tradicionales selecciona cuenta de ahorros o corriente.",
+      })
+    }
+
     const isMobileWallet =
-      data.entityCode === "1507" ||
-      data.entityCode === "1551" ||
-      data.accountType === "billetera_digital"
+      Boolean(entity?.isDigitalWallet) || data.accountType === "billetera_digital"
 
     if (isMobileWallet) {
       if (!/^3\d{9}$/.test(data.accountNumber)) {
@@ -840,11 +855,11 @@ export const SellerSplitPayoutSchema = z
       return
     }
 
-    if (!/^\d{6,20}$/.test(data.accountNumber)) {
+    if (!/^\d{6,20}$/.test(data.accountNumber) || /^0+$/.test(data.accountNumber)) {
       ctx.addIssue({
         code: "custom",
         path: ["accountNumber"],
-        message: "El número de cuenta bancaria debe tener entre 6 y 20 dígitos.",
+        message: "El número de cuenta bancaria debe tener entre 6 y 20 dígitos válidos.",
       })
     }
   })

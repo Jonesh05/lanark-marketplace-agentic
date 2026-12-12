@@ -11,8 +11,8 @@ import { MiniPayAutoConnect } from "./minipay-autoconnect"
 const queryClient = new QueryClient()
 
 const metadata = {
-  name: "Lanark",
-  description: "Agentic on-chain marketplace on Celo",
+  name: "LANARK",
+  description: "Compra y vende con pagos seguros en Colombia",
   url: typeof window !== "undefined" ? window.location.origin : "https://lanark.app",
   icons: [],
 }
@@ -33,21 +33,25 @@ function initializeAppKit() {
       features: {
         analytics: false,
         email: true,
-        socials: ["google", "x", "github", "discord", "apple"],
-        emailShowWallets: true,
+        socials: ["google"],
+        emailShowWallets: false,
       },
       themeMode: "dark",
     })
     appKitInitialized = true
     // expose a window flag so client components can detect initialization
-    try { (window as unknown as { __reownAppKitInitialized?: boolean }).__reownAppKitInitialized = true } catch {}
+    if (typeof window !== "undefined") {
+      ;(window as unknown as { __reownAppKitInitialized?: boolean }).__reownAppKitInitialized = true
+    }
   } catch (e) {
     // AppKit may throw if already initialized
     if (!(e instanceof Error && e.message.includes("already"))) {
       console.error("[ReownProvider] AppKit init error:", e)
     }
     appKitInitialized = true
-    try { (window as unknown as { __reownAppKitInitialized?: boolean }).__reownAppKitInitialized = true } catch {}
+    if (typeof window !== "undefined") {
+      ;(window as unknown as { __reownAppKitInitialized?: boolean }).__reownAppKitInitialized = true
+    }
   }
 }
 
@@ -87,7 +91,7 @@ export function ReownProvider({
         {!ready ? (
           <div className="flex min-h-svh items-center justify-center">
             <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground animate-pulse">
-              Loading wallet…
+              Cargando acceso…
             </span>
           </div>
         ) : (

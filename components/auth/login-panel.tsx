@@ -6,7 +6,13 @@ import { WalletSignIn } from "@/components/auth/wallet-sign-in"
 import type { Role } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-export function LoginPanel({ initialRole }: { initialRole: Role }) {
+export function LoginPanel({
+  initialRole,
+  nextPath = null,
+}: {
+  initialRole: Role
+  nextPath?: string | null
+}) {
   const [role, setRole] = useState<Role>(initialRole)
   const [humanReady, setHumanReady] = useState(false)
 
@@ -61,7 +67,7 @@ export function LoginPanel({ initialRole }: { initialRole: Role }) {
 
       <div className="flex flex-col gap-2">
         <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-          Paso 3 — conecta y confirma
+          Paso 3 — ingresa con tu correo o Google
         </span>
         <div
           className={cn(
@@ -69,7 +75,7 @@ export function LoginPanel({ initialRole }: { initialRole: Role }) {
             !humanReady && "pointer-events-none opacity-55",
           )}
         >
-          <WalletSignIn role={role} />
+          <WalletSignIn role={role} nextPath={nextPath} />
         </div>
         {!humanReady && (
           <p className="text-[11px] text-amber-300/90">
@@ -78,9 +84,9 @@ export function LoginPanel({ initialRole }: { initialRole: Role }) {
           </p>
         )}
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          Usa MiniPay, tu correo o tu billetera preferida. Tu rol queda
-          guardado de forma segura en el primer ingreso para proteger tus compras
-          o tu tienda.
+          Ingresa con tu correo electrónico o cuenta de Google. Tu perfil queda
+          guardado de forma segura desde el primer ingreso para proteger tus
+          compras o tu tienda.
         </p>
       </div>
     </div>

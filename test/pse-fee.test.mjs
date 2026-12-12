@@ -1,12 +1,16 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import {
+import { fileURLToPath } from "node:url"
+import createJiti from "jiti"
+
+const jiti = createJiti(fileURLToPath(import.meta.url), { alias: { "@": process.cwd() } })
+const {
   calculatePseGatewayFee,
   verifyPseGatewayGrossAmount,
   PSE_GATEWAY_IVA_RATE,
   PSE_GATEWAY_PERCENT_RATE,
   PSE_GATEWAY_FIXED_FEE_COP,
-} from "../domain/value-objects/pse-fee.ts"
+} = jiti("../domain/value-objects/pse-fee.ts")
 
 describe("calculatePseGatewayFee — ePayco / Davipay PSE fee (2.99% + $900 COP + 19% IVA)", () => {
   it("computes exact integer COP rounding for a $12.000 COP order", () => {

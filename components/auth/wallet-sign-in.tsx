@@ -35,12 +35,45 @@ function buildMessage(address: string, nonce: string) {
   ].join("\n")
 }
 
+function withSellerOnboarding(path: string): string {
+  try {
+    const url = new URL(path, "https://lanark.local")
+    if (url.pathname !== "/profile/seller") return path
+    if (!url.searchParams.has("onboarding")) {
+      url.searchParams.set("onboarding", "1")
+    }
+    return `${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return path
+  }
+}
+
+function resolvePostLoginDestination(
+  role: Role,
+  nextPath: string | null | undefined,
+): string {
+  const safeNext =
+    typeof nextPath === "string" &&
+    nextPath.startsWith("/") &&
+    !nextPath.startsWith("//")
+      ? nextPath
+      : null
+  if (role === "shopkeeper") {
+    return safeNext
+      ? withSellerOnboarding(safeNext)
+      : "/profile/seller?onboarding=1"
+  }
+  return safeNext ?? "/dashboard"
+}
+
 export function WalletSignIn({
   role,
   onSuccess,
+  nextPath = null,
 }: {
   role: Role
   onSuccess?: () => void
+  nextPath?: string | null
 }) {
   // Call useAppKit unconditionally but catch if it throws (safe during init race)
   let appKit: ReturnType<typeof useAppKit> | null = null
@@ -62,14 +95,23 @@ export function WalletSignIn({
     if (!address) return
     setSubmitting(true)
     setError(null)
+    let step: "nonce" | "sign" | "verify" = "nonce"
     try {
-      const nres = await fetch(`/api/auth/nonce?address=${address}`)
+      const nres = await fetch(
+        `/api/auth/nonce?address=${encodeURIComponent(address)}`,
+        {
+          credentials: "same-origin",
+          cache: "no-store",
+        },
+      )
       const njson = (await nres.json().catch(() => ({}))) as { nonce?: string }
       if (!nres.ok || !njson?.nonce) {
         throw new Error("No se pudo iniciar la sesión. Intenta de nuevo.")
       }
       const nonce = njson.nonce
       const message = buildMessage(address, nonce)
+
+      step = "sign"
       const signature = await signMessageAsync({ message })
 
       // AppKit's embedded (email/social) wallet is a smart account. Its
@@ -85,8 +127,11 @@ export function WalletSignIn({
         cname.includes("social") ||
         cname.includes("email")
 
+      step = "verify"
       const res = await fetch("/api/auth/wallet", {
         method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           address,
@@ -152,16 +197,32 @@ export function WalletSignIn({
         return
       }
 
+      const signedInRole: Role =
+        json.role === "shopkeeper"
+          ? "shopkeeper"
+          : json.role === "client"
+            ? "client"
+            : role
+
+      const roleLabel = signedInRole === "shopkeeper" ? "comercio" : "comprador"
       toast.success(
         json.isNewUser
-          ? `Bienvenido, ${json.role}.`
-          : `Bienvenido de nuevo, ${json.role}.`,
+          ? `Bienvenido a LANARK, ${roleLabel}.`
+          : `Bienvenido de nuevo, ${roleLabel}.`,
       )
       onSuccess?.()
-      window.location.assign("/dashboard")
+      window.location.assign(
+        resolvePostLoginDestination(signedInRole, nextPath),
+      )
     } catch (err: unknown) {
       const errorObj = err as { shortMessage?: string; message?: string } | null
-      const msg = errorObj?.shortMessage ?? errorObj?.message ?? "Firma cancelada"
+      const rawMsg = errorObj?.shortMessage ?? errorObj?.message ?? "Confirmación cancelada"
+      const isNetworkFailure = /failed to fetch|networkerror|load failed/i.test(rawMsg)
+      const msg = isNetworkFailure
+        ? step === "sign"
+          ? "No se pudo confirmar tu acceso. Vuelve a intentarlo o recarga la página."
+          : "No hubo respuesta del servidor de acceso. Intenta de nuevo en unos segundos."
+        : rawMsg
       setError(msg)
       toast.error(msg)
     } finally {
@@ -199,7 +260,7 @@ export function WalletSignIn({
       return (
         <Button size="lg" className="h-12 w-full justify-center gap-3" disabled>
           <Loader2 className="h-4 w-4 animate-spin" />
-          Conectando billetera MiniPay…
+          Conectando con MiniPay…
         </Button>
       )
     }
@@ -220,7 +281,7 @@ export function WalletSignIn({
         type="button"
       >
         <span className="flex items-center gap-3">
-          <Wallet className="h-4 w-4" /> Conectar billetera o correo
+          <Wallet className="h-4 w-4" /> Continuar con correo o Google
         </span>
         <ArrowRight className="h-4 w-4 opacity-60" />
       </Button>
@@ -263,7 +324,7 @@ export function WalletSignIn({
             <Wallet className="h-4 w-4" />
           )}
           {submitting
-            ? "Firma el mensaje en tu billetera…"
+            ? "Confirmando tu acceso…"
             : role === "shopkeeper"
               ? "Ingresar como comercio"
               : "Ingresar como comprador"}

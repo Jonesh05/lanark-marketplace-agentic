@@ -118,7 +118,8 @@ function renderStageGeometry(
   if (stage === "beacon" || options.success) {
     return (
       <>
-        <circle cx="32" cy="32" r="13.5" strokeWidth="1.25" opacity="0.55" />
+        <circle cx="32" cy="32" r="16.5" strokeWidth="0.9" opacity="0.24" />
+        <circle cx="32" cy="32" r="13.2" strokeWidth="1.25" opacity="0.62" />
         <path
           className="bitzee-core__check"
           d="m23.5 32.5 5.75 5.75 11.75-13.5"
@@ -244,6 +245,7 @@ function BitzeeCore({
 }: BitzeeCoreProps): React.JSX.Element {
   const clamped = clampProgress(progress, success ? 100 : 0)
   const progressOffset = PROGRESS_CIRCUMFERENCE * (1 - clamped / 100)
+  const progressAngle = (clamped / 100) * 360
 
   return (
     <svg
@@ -264,90 +266,135 @@ function BitzeeCore({
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      {/* Hairline calibration reticle */}
-      <g className="bitzee-core__reticle" opacity="0.4">
-        <path
-          d="M32 1.5v3M32 59.5v3M1.5 32h3M59.5 32h3"
-          strokeWidth="1.15"
-        />
-        <path
-          d="M10.8 10.8l1.6 1.6M53.2 10.8l-1.6 1.6M10.8 53.2l1.6-1.6M53.2 53.2l-1.6-1.6"
-          strokeWidth="0.9"
-          opacity="0.65"
-        />
+      {/* Layered hairline calibration reticle (outer parallax plane) */}
+      <g className="bitzee-core__layer bitzee-core__layer--reticle">
+        <g className="bitzee-core__reticle" opacity="0.44">
+          <circle
+            cx="32"
+            cy="32"
+            r="29.5"
+            strokeWidth="0.75"
+            strokeDasharray="0.75 4.7"
+            opacity="0.48"
+          />
+          <path
+            d="M32 1.5v3M32 59.5v3M1.5 32h3M59.5 32h3"
+            strokeWidth="1.15"
+          />
+          <path
+            d="M10.8 10.8l1.6 1.6M53.2 10.8l-1.6 1.6M10.8 53.2l1.6-1.6M53.2 53.2l-1.6-1.6"
+            strokeWidth="0.9"
+            opacity="0.65"
+          />
+        </g>
       </g>
 
-      {/* Progress orbital sweep */}
+      {/* Milestone / tap hairline echo ring */}
       <circle
+        className="bitzee-core__echo"
         cx="32"
         cy="32"
-        r={PROGRESS_RADIUS}
-        strokeWidth="1.1"
-        opacity="0.16"
+        r="24.5"
+        strokeWidth="1"
+        opacity="0"
       />
-      {clamped > 0 && (
+
+      {/* Progress orbital sweep + leading indicator */}
+      <g className="bitzee-core__layer bitzee-core__layer--orbit">
         <circle
-          className="bitzee-core__progress"
           cx="32"
           cy="32"
           r={PROGRESS_RADIUS}
-          strokeWidth="1.6"
-          strokeDasharray={PROGRESS_CIRCUMFERENCE}
-          strokeDashoffset={progressOffset}
-          transform="rotate(-90 32 32)"
-          opacity="0.9"
+          strokeWidth="1.05"
+          opacity="0.16"
         />
-      )}
+        {clamped > 0 && (
+          <>
+            <circle
+              className="bitzee-core__progress"
+              cx="32"
+              cy="32"
+              r={PROGRESS_RADIUS}
+              strokeWidth="1.65"
+              strokeDasharray={PROGRESS_CIRCUMFERENCE}
+              strokeDashoffset={progressOffset}
+              transform="rotate(-90 32 32)"
+              opacity="0.92"
+            />
+            {clamped < 100 && !success && (
+              <g
+                className="bitzee-core__progress-head"
+                style={{ transform: `rotate(${progressAngle}deg)` }}
+              >
+                <circle
+                  cx="32"
+                  cy={32 - PROGRESS_RADIUS}
+                  r="1.6"
+                  fill="currentColor"
+                  stroke="none"
+                />
+              </g>
+            )}
+          </>
+        )}
 
-      {/* Outer mechanical orbit */}
-      <g className="bitzee-core__orbit bitzee-core__orbit--outer">
-        <circle
-          cx="32"
-          cy="32"
-          r="23.5"
-          strokeWidth="0.95"
-          strokeDasharray="1.5 5.5"
-          opacity="0.52"
-        />
-        <circle cx="32" cy="8.5" r="1.75" fill="currentColor" stroke="none" />
-        <circle
-          cx="32"
-          cy="55.5"
-          r="1.1"
-          fill="currentColor"
-          stroke="none"
-          opacity="0.55"
-        />
+        {/* Outer mechanical orbit */}
+        <g className="bitzee-core__orbit bitzee-core__orbit--outer">
+          <circle
+            cx="32"
+            cy="32"
+            r="23.5"
+            strokeWidth="0.9"
+            strokeDasharray="1.4 5.6"
+            opacity="0.5"
+          />
+          <circle cx="32" cy="8.5" r="1.7" fill="currentColor" stroke="none" />
+          <circle
+            cx="32"
+            cy="55.5"
+            r="1.05"
+            fill="currentColor"
+            stroke="none"
+            opacity="0.52"
+          />
+        </g>
+
+        {/* Inner counter-rotating machined arcs */}
+        <g className="bitzee-core__orbit bitzee-core__orbit--inner">
+          <path d="M32 13a19 19 0 0 1 19 19" strokeWidth="1.45" />
+          <path d="M32 51a19 19 0 0 1-19-19" strokeWidth="1.45" opacity="0.58" />
+          <path
+            d="M43.5 20.5a16.2 16.2 0 0 1 0 23"
+            strokeWidth="0.85"
+            opacity="0.34"
+          />
+          <circle cx="51" cy="32" r="1.4" fill="currentColor" stroke="none" />
+        </g>
       </g>
 
-      {/* Inner counter-rotating machined arcs */}
-      <g className="bitzee-core__orbit bitzee-core__orbit--inner">
-        <path d="M32 13a19 19 0 0 1 19 19" strokeWidth="1.45" />
-        <path d="M32 51a19 19 0 0 1-19-19" strokeWidth="1.45" opacity="0.6" />
-        <circle cx="51" cy="32" r="1.45" fill="currentColor" stroke="none" />
-      </g>
+      {/* Stage-reactive instrument core (inner parallax plane) */}
+      <g className="bitzee-core__layer bitzee-core__layer--core">
+        <g className="bitzee-core__seed">
+          {renderStageGeometry(stage, {
+            progress: clamped,
+            productCount,
+            actionRequired,
+            success,
+          })}
+        </g>
 
-      {/* Stage-reactive instrument core */}
-      <g className="bitzee-core__seed">
-        {renderStageGeometry(stage, {
-          progress: clamped,
-          productCount,
-          actionRequired,
-          success,
-        })}
+        {/* Calibrated center spark (omitted on beacon check, prism vertex, and action-required exclamation) */}
+        {!success && stage !== "beacon" && stage !== "prism" && !actionRequired && (
+          <circle
+            className="bitzee-core__spark"
+            cx="32"
+            cy="32"
+            r="1.4"
+            fill="currentColor"
+            stroke="none"
+          />
+        )}
       </g>
-
-      {/* Calibrated center spark (omitted on beacon check, prism vertex, and action-required exclamation) */}
-      {!success && stage !== "beacon" && stage !== "prism" && !actionRequired && (
-        <circle
-          className="bitzee-core__spark"
-          cx="32"
-          cy="32"
-          r="1.4"
-          fill="currentColor"
-          stroke="none"
-        />
-      )}
     </svg>
   )
 }
@@ -368,6 +415,7 @@ export function BitzeeHint(props: BitzeeHintProps): React.JSX.Element {
 
   const burstTimer = React.useRef<number | null>(null)
   const pulseTimer = React.useRef<number | null>(null)
+  const buttonRef = React.useRef<HTMLButtonElement | null>(null)
   const signal = `${step}:${pulseKey ?? ""}`
   const prevSignal = React.useRef<string>(signal)
   const prevStep = React.useRef<BitzeeHintStep>(step)
@@ -407,16 +455,40 @@ export function BitzeeHint(props: BitzeeHintProps): React.JSX.Element {
     setShowTip((current) => !current)
     setBurst(true)
     if (burstTimer.current !== null) window.clearTimeout(burstTimer.current)
-    burstTimer.current = window.setTimeout(() => setBurst(false), 520)
+    burstTimer.current = window.setTimeout(() => setBurst(false), 540)
+  }
+
+  function handlePointerMove(event: React.PointerEvent<HTMLButtonElement>): void {
+    if (event.pointerType === "touch") return
+    const node = buttonRef.current
+    if (!node) return
+    const rect = node.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1
+    const ny = ((event.clientY - rect.top) / rect.height) * 2 - 1
+    const px = Math.max(-1, Math.min(1, nx)) * 2.1
+    const py = Math.max(-1, Math.min(1, ny)) * 2.1
+    node.style.setProperty("--bitzee-px", `${px.toFixed(2)}px`)
+    node.style.setProperty("--bitzee-py", `${py.toFixed(2)}px`)
+  }
+
+  function handlePointerLeave(): void {
+    const node = buttonRef.current
+    if (!node) return
+    node.style.setProperty("--bitzee-px", "0px")
+    node.style.setProperty("--bitzee-py", "0px")
   }
 
   return (
     <div className="mt-6">
       <button
+        ref={buttonRef}
         type="button"
         onClick={handleTap}
+        onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
         aria-label={showTip ? "Bitzee: volver al mensaje" : "Bitzee: ver otro consejo"}
-        className="group flex min-h-11 w-full items-center gap-3.5 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="group flex min-h-11 w-full items-center gap-3.5 rounded-xl py-1 text-left transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <BitzeeCore
           size={50}
@@ -431,7 +503,7 @@ export function BitzeeHint(props: BitzeeHintProps): React.JSX.Element {
         <span
           aria-live="polite"
           aria-atomic="true"
-          className="min-w-0 flex-1 text-sm leading-relaxed text-muted-foreground transition-colors group-hover:text-foreground/90"
+          className="min-w-0 flex-1 text-sm leading-relaxed text-muted-foreground transition-colors duration-200 group-hover:text-foreground/90"
         >
           <span
             key={`${step}-${showTip ? "tip" : "phrase"}`}

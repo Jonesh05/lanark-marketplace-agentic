@@ -57,7 +57,18 @@ describe("Seller onboarding modal", () => {
     assert.match(kycFields, /Leer política/)
     assert.match(kycFields, /Pagos digitales en Celo/)
     assert.match(kycFields, /aria-expanded=\{celoOpen\}/)
+    assert.match(kycFields, /aria-describedby=\{rutDescribedBy\}/)
+    assert.match(kycFields, /aria-describedby=\{payoutEntityDescribedBy\}/)
+    assert.match(kycFields, /className="font-mono text-base"/)
     assert.doesNotMatch(kycFields, /bg-emerald-500\/10|bg-amber-500\/10|bg-destructive\/10|bg-accent\/10/)
+  })
+
+  it("omits the verbose transparent economics wall of text on step 2", () => {
+    const source = read(wizardPath)
+
+    assert.doesNotMatch(source, /TRANSPARENT_ECONOMICS_ROWS/)
+    assert.doesNotMatch(source, /LANARK_TRANSPARENT_ECONOMICS/)
+    assert.doesNotMatch(source, /Modelo económico transparente/)
   })
 
   it("supports directional slides, touch swipe, and completion action plan without tinted clutter", () => {
@@ -82,10 +93,16 @@ describe("Seller onboarding modal", () => {
     assert.match(hint, /aria-live="polite"/)
     assert.match(hint, /showTip/)
     assert.match(hint, /bitzee-core__orbit/)
+    assert.match(hint, /bitzee-core__layer--reticle/)
+    assert.match(hint, /bitzee-core__progress-head/)
+    assert.match(hint, /bitzee-core__echo/)
     assert.match(hint, /size=\{50\}/)
     assert.match(hint, /size=\{92\}/)
+    assert.match(css, /cubic-bezier\(0\.22, 1, 0\.36, 1\)/)
+    assert.match(css, /@keyframes bitzee-echo-ring/)
     assert.match(css, /@keyframes bitzee-orbit-arrive/)
     assert.match(css, /@keyframes bitzee-check-draw/)
+    assert.match(css, /prefers-reduced-motion: reduce/)
     assert.doesNotMatch(hint, /aria-expanded|Consejos|animate-pulse|setInterval/)
   })
 

@@ -1680,4 +1680,123 @@ describe("seller onboarding progressive KYC, rails, pricing & geo rules", () => 
     assert.equal(db.state.stores.length, 1)
     assert.equal(db.state.store_kyc_records.length, 1)
   })
+
+  it("11. rejects raw PDF data URIs, URLs, and non-PDF paths in rutStoragePath before any DB write", async () => {
+    const badPaths = [
+      "data:application/pdf;base64,JVBERi0xLjQK",
+      "%PDF-1.7\n1 0 obj",
+      "https://evil.example.com/user-e2e/rut-11111111-2222-3333-4444-555555555555.pdf",
+      `${USER_ID}/rut-11111111-2222-3333-4444-555555555555.png`,
+      `../${USER_ID}/rut-11111111-2222-3333-4444-555555555555.pdf`,
+    ]
+
+    for (const badPath of badPaths) {
+      const db = createStatefulOnboardingDb()
+      const payload = validCanonicalPayload()
+      payload.kyc.data.rutStoragePath = badPath
+      const res = await runOnboarding(payload, db)
+      assert.equal(res.ok, false, badPath)
+      assert.equal(res.step, 2, badPath)
+      assertSpanishMessage(res.error)
+      assertNoWrites(db)
+    }
+  })
+
+  it("12. enforces Split Payout entity/accountType consistency, digital wallet mobile format, and non-zero bank accounts", async () => {
+    // Traditional bank (Bancolombia 1007) cannot use billetera_digital
+    const bankAsWalletDb = createStatefulOnboardingDb()
+    const bankAsWalletPayload = validCanonicalPayload()
+    bankAsWalletPayload.kyc.data.splitPayout = {
+      entityCode: "1007",
+      accountType: "billetera_digital",
+      accountNumber: "3001234567",
+      accountHolderName: "María Pérez",
+    }
+    const bankAsWalletRes = await runOnboarding(bankAsWalletPayload, bankAsWalletDb)
+    assert.equal(bankAsWalletRes.ok, false)
+    assert.equal(bankAsWalletRes.step, 2)
+    assert.ok(bankAsWalletRes.fieldErrors["kyc.data.splitPayout.accountType"])
+    assertSpanishMessage(bankAsWalletRes.error)
+    assertNoWrites(bankAsWalletDb)
+
+    // Digital wallet (Nequi 1507) cannot use corriente
+    const walletAsCheckingDb = createStatefulOnboardingDb()
+    const walletAsCheckingPayload = validCanonicalPayload()
+    walletAsCheckingPayload.kyc.data.splitPayout = {
+      entityCode: "1507",
+      accountType: "corriente",
+      accountNumber: "3001234567",
+      accountHolderName: "María Pérez",
+    }
+    const walletAsCheckingRes = await runOnboarding(
+      walletAsCheckingPayload,
+      walletAsCheckingDb,
+    )
+    assert.equal(walletAsCheckingRes.ok, false)
+    assert.equal(walletAsCheckingRes.step, 2)
+    assert.ok(walletAsCheckingRes.fieldErrors["kyc.data.splitPayout.accountType"])
+    assertSpanishMessage(walletAsCheckingRes.error)
+    assertNoWrites(walletAsCheckingDb)
+
+    // Digital wallet (Movii 1801) requires 10-digit Colombian mobile number (3XXXXXXXXX)
+    const moviiBadNumDb = createStatefulOnboardingDb()
+    const moviiBadNumPayload = validCanonicalPayload()
+    moviiBadNumPayload.kyc.data.splitPayout = {
+      entityCode: "1801",
+      accountType: "ahorros",
+      accountNumber: "1234567890",
+      accountHolderName: "María Pérez",
+    }
+    const moviiBadNumRes = await runOnboarding(moviiBadNumPayload, moviiBadNumDb)
+    assert.equal(moviiBadNumRes.ok, false)
+    assert.equal(moviiBadNumRes.step, 2)
+    assert.ok(moviiBadNumRes.fieldErrors["kyc.data.splitPayout.accountNumber"])
+    assertSpanishMessage(moviiBadNumRes.error)
+    assertNoWrites(moviiBadNumDb)
+
+    // Traditional bank (Bancolombia 1007) rejects all-zero account numbers
+    const allZeroBankDb = createStatefulOnboardingDb()
+    const allZeroBankPayload = validCanonicalPayload()
+    allZeroBankPayload.kyc.data.splitPayout = {
+      entityCode: "1007",
+      accountType: "ahorros",
+      accountNumber: "0000000000",
+      accountHolderName: "María Pérez",
+    }
+    const allZeroBankRes = await runOnboarding(allZeroBankPayload, allZeroBankDb)
+    assert.equal(allZeroBankRes.ok, false)
+    assert.equal(allZeroBankRes.step, 2)
+    assert.ok(allZeroBankRes.fieldErrors["kyc.data.splitPayout.accountNumber"])
+    assertSpanishMessage(allZeroBankRes.error)
+    assertNoWrites(allZeroBankDb)
+  })
+
+  it("13. keeps incomplete legacy KYC (without RUT/Split/Mandate) in staging (publiclyVisible=false) and blocks keep-current on action_required", async () => {
+    // Legacy payload without RUT, splitPayout, or mandate must stay in staging
+    const legacyDb = createStatefulOnboardingDb()
+    const legacyRes = await runOnboarding(validPayload(), legacyDb)
+    assert.equal(legacyRes.ok, true)
+    assert.equal(legacyRes.onboardingStage, "staging")
+    assert.equal(legacyRes.publiclyVisible, false)
+    assert.equal(legacyRes.fiatSplitStatus, "inactive")
+
+    // action_required cannot bypass Step 2 with keep-current
+    const actionReqDb = createStatefulOnboardingDb({
+      stores: [
+        seedStore({
+          kyc_status: "action_required",
+          kyc_tier: "simple_platform",
+          onboarding_stage: "staging",
+        }),
+      ],
+      products: [seedProduct()],
+    })
+    const bypassRes = await runOnboarding(validKeepExistingPayload(), actionReqDb)
+    assert.equal(bypassRes.ok, false)
+    assert.equal(bypassRes.step, 2)
+    assert.equal(bypassRes.code, "kyc_state_conflict")
+    assert.match(bypassRes.error, /ajustes en el paso 2/i)
+    assertSpanishMessage(bypassRes.error)
+    assertNoWrites(actionReqDb)
+  })
 })

@@ -86,7 +86,7 @@ async function handle(req: NextRequest) {
   if (!nonceCheck.ok) {
     return NextResponse.json(
       { ok: false, error: nonceCheck.reason },
-      { status: 401 },
+      { status: nonceCheck.unavailable ? 503 : 401 },
     )
   }
 
@@ -218,10 +218,14 @@ async function handle(req: NextRequest) {
     if (existingProfile?.role && existingProfile.role !== role) {
       return NextResponse.json({ ok: false, error: 'Role change forbidden' }, { status: 403 })
     }
-  } catch (e) {
+  } catch (e: unknown) {
     // If the check fails for any reason, continue - the upsert later is the
     // authoritative operation. We intentionally avoid blocking sign-in on
     // transient admin errors, but surface explicit role conflicts above.
+    console.warn(
+      "[wallet] profile role pre-check skipped:",
+      e instanceof Error ? e.message : String(e),
+    )
   }
 
   // Create route handler client that properly captures cookies

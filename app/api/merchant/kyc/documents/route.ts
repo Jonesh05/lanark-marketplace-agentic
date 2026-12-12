@@ -114,6 +114,13 @@ export async function POST(req: Request): Promise<NextResponse> {
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer())
+    if (bytes.byteLength <= 0 || bytes.byteLength > MAX_KYC_DOC_BYTES) {
+      return NextResponse.json(
+        { ok: false, error: "El documento está vacío o supera el límite máximo de 5 MB." },
+        { status: 400, headers: NO_STORE_HEADERS },
+      )
+    }
+
     const detected = detectKycDocumentMime(bytes)
     if (!detected) {
       return NextResponse.json(
@@ -126,11 +133,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       )
     }
 
-    if (
-      docKindParsed.data === "rut" &&
-      isDraftRequest &&
-      detected.mime !== "application/pdf"
-    ) {
+    if (docKindParsed.data === "rut" && detected.mime !== "application/pdf") {
       return NextResponse.json(
         {
           ok: false,
@@ -171,7 +174,11 @@ export async function POST(req: Request): Promise<NextResponse> {
         typeof existingKyc.review_status === "string"
           ? existingKyc.review_status.trim().toLowerCase()
           : ""
-      if (reviewStatus === "verified" || reviewStatus === "under_review") {
+      if (
+        reviewStatus === "verified" ||
+        reviewStatus === "under_review" ||
+        reviewStatus === "pending_review"
+      ) {
         return NextResponse.json(
           {
             ok: false,
@@ -185,16 +192,6 @@ export async function POST(req: Request): Promise<NextResponse> {
 
     const isPreOnboardingRut =
       docKindParsed.data === "rut" && (isDraftRequest || !store || !existingKyc)
-
-    if (isPreOnboardingRut && detected.mime !== "application/pdf") {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "El RUT debe cargarse únicamente en formato PDF real.",
-        },
-        { status: 400, headers: NO_STORE_HEADERS },
-      )
-    }
 
     if (!isPreOnboardingRut) {
       if (!store) {

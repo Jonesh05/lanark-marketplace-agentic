@@ -485,6 +485,14 @@ export function KycIdentityFields({
 
   const rutError = rutUploadError ?? errorFor("rutStoragePath")
   const hasUploadedRut = isValidOnboardingRutPath(value.rutStoragePath)
+  const rutErrorId = `${rutId}-error`
+  const rutAttentionId = `${rutId}-attention`
+  const rutHintId = `${rutId}-hint`
+  const rutDescribedBy = rutError
+    ? rutErrorId
+    : rutFlagged
+      ? rutAttentionId
+      : rutHintId
   const trimmedDocumentMasked = existingDocumentMasked?.trim() || null
   const showDocumentMaskedHint =
     Boolean(trimmedDocumentMasked) && value.documentNumber.trim().length === 0
@@ -633,7 +641,7 @@ export function KycIdentityFields({
             void handleRutFileSelected(event)
           }}
           className="sr-only"
-          aria-invalid={Boolean(rutError)}
+          aria-describedby={rutDescribedBy}
         />
 
         {hasUploadedRut ? (
@@ -662,8 +670,10 @@ export function KycIdentityFields({
             <button
               type="button"
               disabled={rutUploading}
+              aria-invalid={Boolean(rutError)}
+              aria-describedby={rutDescribedBy}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex min-h-9 shrink-0 items-center px-1 text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40 disabled:opacity-50"
+              className="inline-flex min-h-11 shrink-0 items-center px-1 text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40 disabled:opacity-50"
             >
               {rutUploading ? "Subiendo…" : "Cambiar"}
             </button>
@@ -672,6 +682,8 @@ export function KycIdentityFields({
           <button
             type="button"
             disabled={rutUploading}
+            aria-invalid={Boolean(rutError)}
+            aria-describedby={rutDescribedBy}
             onClick={() => fileInputRef.current?.click()}
             className={cn(
               "flex min-h-14 w-full items-center justify-between gap-3 rounded-xl border border-dashed bg-white/[0.02] px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:border-white/35",
@@ -711,13 +723,15 @@ export function KycIdentityFields({
         )}
 
         {rutError ? (
-          <p className={ERROR_CLASS}>{rutError}</p>
+          <p id={rutErrorId} className={ERROR_CLASS}>
+            {rutError}
+          </p>
         ) : rutFlagged ? (
-          <p className={ATTENTION_CLASS}>
+          <p id={rutAttentionId} className={ATTENTION_CLASS}>
             Sube una copia legible y vigente de tu RUT en PDF para continuar.
           </p>
         ) : (
-          <p className={HINT_CLASS}>
+          <p id={rutHintId} className={HINT_CLASS}>
             Tu documento se guarda de forma privada y cifrada.
           </p>
         )}
@@ -841,6 +855,15 @@ export function KycContactFields({
   ])
 
   const payoutEntityError = errorFor("splitPayout.entityCode", "splitPayout")
+  const payoutEntityErrorId = `${entitySelectId}-group-error`
+  const payoutEntityAttentionId = `${entitySelectId}-group-attention`
+  const payoutEntityDescribedBy = !isCustomEntity
+    ? payoutEntityError
+      ? payoutEntityErrorId
+      : payoutEntityFlagged
+        ? payoutEntityAttentionId
+        : undefined
+    : undefined
   const trimmedAccountMasked = existingSplitAccountMasked?.trim() || null
   const showAccountMaskedHint =
     Boolean(trimmedAccountMasked) &&
@@ -900,6 +923,8 @@ export function KycContactFields({
           <div
             role="radiogroup"
             aria-label="Entidad financiera o billetera digital en Colombia"
+            aria-invalid={!isCustomEntity && Boolean(payoutEntityError)}
+            aria-describedby={payoutEntityDescribedBy}
             className="flex flex-wrap gap-2"
           >
             {TOP_PAYOUT_ENTITIES.map((entity) => {
@@ -912,7 +937,7 @@ export function KycContactFields({
                   aria-checked={selected}
                   onClick={() => handleSelectEntity(entity.code)}
                   className={cn(
-                    "inline-flex min-h-10 items-center justify-center rounded-xl border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-white/35",
+                    "inline-flex min-h-11 items-center justify-center rounded-xl border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-white/35",
                     selected
                       ? "border-white/30 bg-white/[0.12] text-foreground"
                       : payoutEntityFlagged
@@ -934,7 +959,7 @@ export function KycContactFields({
                 }
               }}
               className={cn(
-                "inline-flex min-h-10 items-center justify-center rounded-xl border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-white/35",
+                "inline-flex min-h-11 items-center justify-center rounded-xl border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:border-white/35",
                 isCustomEntity
                   ? "border-white/30 bg-white/[0.12] text-foreground"
                   : payoutEntityFlagged
@@ -965,9 +990,11 @@ export function KycContactFields({
               ))}
             </SelectField>
           ) : payoutEntityError ? (
-            <p className={ERROR_CLASS}>{payoutEntityError}</p>
+            <p id={payoutEntityErrorId} className={ERROR_CLASS}>
+              {payoutEntityError}
+            </p>
           ) : payoutEntityFlagged ? (
-            <p className={ATTENTION_CLASS}>
+            <p id={payoutEntityAttentionId} className={ATTENTION_CLASS}>
               Confirma el banco o billetera donde recibirás tus pagos.
             </p>
           ) : null}
@@ -1094,7 +1121,7 @@ export function KycContactFields({
               maxLength={42}
               placeholder="0x…"
               hint="Opcional. Dirección de 42 caracteres (0x…) para recibir pagos directos en Celo."
-              className="font-mono text-sm"
+              className="font-mono text-base"
             />
           </div>
         ) : null}
@@ -1104,7 +1131,12 @@ export function KycContactFields({
         <ToggleConsent
           id={mandateId}
           checked={value.acceptMandateContract}
-          onChange={(checked) => onChange({ acceptMandateContract: checked })}
+          onChange={(checked) => {
+            onChange({ acceptMandateContract: checked })
+            if (checked) {
+              onMilestonePulse?.("mandate-accepted")
+            }
+          }}
           error={errorFor("acceptMandateContract")}
           attention={mandateFlagged}
           title="Acepto el Contrato de Mandato Comercial de LANARK"
@@ -1150,7 +1182,7 @@ export function KycContactFields({
               <button
                 type="button"
                 onClick={() => setReadingDoc(null)}
-                className="inline-flex min-h-8 shrink-0 items-center px-1 text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
+                className="inline-flex min-h-11 shrink-0 items-center px-1 text-xs font-medium text-muted-foreground underline decoration-white/25 underline-offset-4 transition-colors hover:text-foreground hover:decoration-white/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/40"
               >
                 Cerrar
               </button>

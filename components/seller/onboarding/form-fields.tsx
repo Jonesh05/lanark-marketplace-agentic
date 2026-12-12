@@ -403,7 +403,7 @@ export function SegmentedPills<T extends string>({
                 }
               }}
               className={cn(
-                "inline-flex min-h-10 items-center justify-center rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white/40",
+                "inline-flex min-h-11 items-center justify-center rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white/40",
                 isSelected
                   ? "bg-white/[0.12] text-foreground shadow-sm"
                   : "bg-transparent text-muted-foreground hover:text-foreground",

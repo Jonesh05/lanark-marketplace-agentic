@@ -34,6 +34,7 @@ import {
   type SellerInternalTaxCode,
   type StoreOnboardingStage,
 } from "@/domain/value-objects/seller-onboarding"
+import type { ActivationStageStatus } from "@/domain/value-objects/merchant-activation-agent"
 import {
   BitzeeHint,
   BitzeeResult,
@@ -352,6 +353,32 @@ function toBitzeeResultStatus(rawStatus: string): BitzeeResultStatus {
   return "pending"
 }
 
+function activationStageStatusLabel(status: ActivationStageStatus): string {
+  switch (status) {
+    case "verified":
+      return "Validado"
+    case "agent_queued":
+      return "Agente activo"
+    case "action_required":
+      return "Acción requerida"
+    case "pending":
+      return "Pendiente"
+  }
+}
+
+function activationStageStatusClass(status: ActivationStageStatus): string {
+  switch (status) {
+    case "verified":
+      return "text-foreground"
+    case "agent_queued":
+      return "text-accent"
+    case "action_required":
+      return "text-destructive"
+    case "pending":
+      return "text-muted-foreground"
+  }
+}
+
 function StepHeading({
   title,
   description,
@@ -421,6 +448,7 @@ export function SellerOnboardingWizard({
     initialError,
   )
   const [submitting, setSubmitting] = React.useState(false)
+  const [validatingAll, startValidateTransition] = React.useTransition()
   const [success, setSuccess] = React.useState<OnboardingSuccess | null>(null)
   const [announcement, setAnnouncement] = React.useState("")
   const [bitzeePulseKey, setBitzeePulseKey] = React.useState(0)
@@ -749,6 +777,13 @@ export function SellerOnboardingWizard({
     void handleFinish()
   }
 
+  function handleValidateAll(): void {
+    startValidateTransition(() => {
+      setAnnouncement("Validando estado de activación")
+      router.refresh()
+    })
+  }
+
   const errorFor = (key: string): string | null => errors[key] ?? null
   const hasStarted = Boolean(
     store.storeName.trim() ||
@@ -1058,6 +1093,10 @@ export function SellerOnboardingWizard({
     const pendingShopkeeperTasks = result.agentActionPlan.filter(
       (task) => task.owner !== "agent" && task.priority !== "low",
     )
+    const pipeline = result.activationPipeline
+    const verifiedStageCount = pipeline.stages.filter(
+      (stage) => stage.status === "verified",
+    ).length
 
     return (
       <div className="flex flex-col items-center py-4 text-center">
@@ -1103,6 +1142,76 @@ export function SellerOnboardingWizard({
           ) : null}
         </dl>
 
+        <section
+          aria-label="Validación de activación"
+          className="mt-6 w-full text-left"
+        >
+          <div className="mb-2.5 flex items-center justify-between gap-3">
+            <p className="text-xs font-medium tracking-wider text-muted-foreground">
+              Pipeline de activación
+            </p>
+            <span className="tabular-nums text-xs text-muted-foreground">
+              {verifiedStageCount}/{pipeline.stages.length} validados
+            </span>
+          </div>
+          <ul className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.08]">
+            {pipeline.stages.map((stage) => (
+              <li
+                key={stage.id}
+                className="flex items-start justify-between gap-4 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-foreground">
+                    {stage.label}
+                  </p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {stage.detail}
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 tabular-nums text-xs font-medium",
+                    activationStageStatusClass(stage.status),
+                  )}
+                >
+                  {activationStageStatusLabel(stage.status)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        {pipeline.agentActions.length > 0 ? (
+          <section
+            aria-label="Orquestación del agente"
+            className="mt-5 w-full text-left"
+          >
+            <p className="mb-2.5 text-xs font-medium tracking-wider text-muted-foreground">
+              Orquestación del agente
+            </p>
+            <ul className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.08]">
+              {pipeline.agentActions.map((action) => (
+                <li
+                  key={action.id}
+                  className="flex items-start justify-between gap-4 px-4 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">
+                      {action.title}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      {action.detail}
+                    </p>
+                  </div>
+                  <span className="shrink-0 tabular-nums text-xs font-medium text-muted-foreground">
+                    {action.owner === "agent" ? "Agente LANARK" : "Comercio"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
         {result.warning ? (
           <p
             role="status"
@@ -1127,13 +1236,23 @@ export function SellerOnboardingWizard({
           </div>
         ) : null}
 
-        <div className="mt-8 flex w-full flex-col gap-2.5 sm:flex-row sm:justify-center">
+        <div className="mt-8 flex w-full flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:justify-center">
+          {!pipeline.allValidated ? (
+            <Button
+              type="button"
+              onClick={handleValidateAll}
+              disabled={validatingAll}
+              className="min-h-11 w-full rounded-xl bg-foreground px-5 text-sm font-medium text-background transition-transform hover:bg-foreground/90 active:scale-[0.98] sm:w-auto"
+            >
+              {validatingAll ? "Validando…" : "Valida todo"}
+            </Button>
+          ) : null}
           <Button
             type="button"
             onClick={() => router.push("/dashboard?onboarded=1")}
             className="min-h-11 w-full rounded-xl bg-accent px-6 text-sm font-medium text-accent-foreground transition-transform hover:bg-accent/90 active:scale-[0.98] sm:w-auto"
           >
-            Entrar a mi panel
+            Ir a mi panel
           </Button>
           {isLive ? (
             <Button
