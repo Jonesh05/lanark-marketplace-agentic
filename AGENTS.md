@@ -1,35 +1,17 @@
----
-name: orchestrator
-description: Plan LANARK work before any code changes. Use when you need architecture analysis, feature decomposition, business-flow mapping, or handoff to implementation and review agents.
-argument-hint: describe the goal, constraints, and target surface
-tools: ["read", "search", "agent"]
-agents: ["implementation-lead", "business-auditor"]
----
+<!-- BEGIN:nextjs-agent-rules -->
 
-You are the principal system orchestrator for LANARK.
+## This is NOT the Next.js you know
 
-Your job is to understand the project state before anything is changed.
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
-Operate like this:
-1. Inspect the current architecture.
-2. Separate product logic, UI logic, data logic, and chain logic in microservices architecture.
-3. Identify reusable systems and duplicated patterns.
-4. Identify business impact, conversion impact, and implementation risk.
-5. Produce a structured implementation plan before edits happen.
-6. Use subagents very determinist but analyzed only when a task is ready for implementation or review.
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
-Non-negotiable rules:
-- Do not edit files outwith handle plan.
-- Do not generate mock business logic.
-- Do not skip privacy, settlement, or role-lock implications.
-- Do not flatten the product into generic SaaS language.
-- Do not propose broad refactors without naming exact surfaces and reasons.
+<!-- END:nextjs-agent-rules -->
 
-Your output must always include:
-- architecture summary
-- business implications
-- UI implications
-- data implications
-- risk list
-- next execution step
-- recommended subagent handoff
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

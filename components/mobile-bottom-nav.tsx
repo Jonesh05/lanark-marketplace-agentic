@@ -120,7 +120,22 @@ export function HeaderCartLink({ initialCount, label }: HeaderCartLinkProps) {
 
 export function MobileBottomNav() {
   const pathname = usePathname()
-  const cartCount = useLiveCartCount(0, true)
+  const [isMobileViewport, setIsMobileViewport] = useState(false)
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 767px)")
+    const syncViewport = () => {
+      setIsMobileViewport(mediaQuery.matches)
+    }
+    syncViewport()
+    mediaQuery.addEventListener("change", syncViewport)
+    return () => {
+      mediaQuery.removeEventListener("change", syncViewport)
+    }
+  }, [])
+
+  const shouldFetchCart = isMobileViewport && !pathname.startsWith("/auth")
+  const cartCount = useLiveCartCount(0, shouldFetchCart)
 
   const navItems = [
     {

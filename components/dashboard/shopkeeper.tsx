@@ -53,6 +53,7 @@ export function ShopkeeperDashboard({
   orderItems,
   metrics,
   salesRollups,
+  justOnboarded,
 }: {
   profile: Profile | null
   store: Store | null
@@ -62,6 +63,7 @@ export function ShopkeeperDashboard({
   orderItems: OrderItem[]
   metrics: SellerMetrics
   salesRollups?: SalesPeriodRollups
+  justOnboarded?: boolean
 }) {
   // Enforce tenant isolation: only the shopkeeper's own storefront catalog (my_store_products)
   const ownProducts = profile?.id
@@ -178,6 +180,7 @@ export function ShopkeeperDashboard({
       biProducts={biProducts}
       biVelocity={biVelocity}
       biFunnel={biFunnel}
+      justOnboarded={justOnboarded}
     />
   )
 }

@@ -31,60 +31,128 @@ const { CeloX402Adapter } = jiti(
   "../infrastructure/adapters/x402/celo-x402.adapter.ts",
 )
 
-function makeCatalogSupabaseStub(rows) {
+function makeCatalogSupabaseStub(rows, { hasSearchText = true } = {}) {
+  const NORMALIZED_COLS = new Set(["search_text", "category_normalized", "brand_normalized"])
+  const sqlNormalize = (val) =>
+    String(val ?? "")
+      .replace(/[\u0000-\u001F\u007F]+/g, " ")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim()
+
+  const pgIlikeMatch = (value, pattern) => {
+    const escaped = String(pattern)
+      .toLowerCase()
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/%/g, ".*")
+      .replace(/_/g, ".")
+    return new RegExp(`^${escaped}$`, "s").test(String(value ?? "").toLowerCase())
+  }
+
+  const enrichedRows = rows.map((r) =>
+    hasSearchText
+      ? {
+          ...r,
+          search_text:
+            r.search_text ??
+            sqlNormalize([r.title, r.description, r.category, r.brand, r.sku, r.store_name].filter(Boolean).join(" ")),
+          category_normalized: r.category_normalized ?? (r.category ? sqlNormalize(r.category) : null),
+          brand_normalized: r.brand_normalized ?? (r.brand ? sqlNormalize(r.brand) : null),
+        }
+      : { ...r },
+  )
+
   function makeQuery() {
-    let items = [...rows]
+    const filters = []
+    const orders = []
+    let limitCount = null
+    let missingCol = null
+
+    const checkCol = (col) => {
+      if (!hasSearchText && NORMALIZED_COLS.has(col) && !missingCol) missingCol = col
+    }
+
     const builder = {
       select() {
         return builder
       },
+      eq(col, val) {
+        checkCol(col)
+        filters.push((r) => String(r[col] ?? "") === String(val ?? ""))
+        return builder
+      },
       gt(col, val) {
-        items = items.filter((r) => Number(r[col] ?? 0) > Number(val))
+        filters.push((r) => Number(r[col] ?? 0) > Number(val))
         return builder
       },
       lte(col, val) {
-        items = items.filter((r) => Number(r[col] ?? 0) <= Number(val))
+        filters.push((r) => Number(r[col] ?? 0) <= Number(val))
         return builder
       },
       ilike(col, pat) {
-        const needle = String(pat).replace(/%/g, "").toLowerCase()
-        items = items.filter((r) =>
-          String(r[col] ?? "")
-            .toLowerCase()
-            .includes(needle),
-        )
+        checkCol(col)
+        filters.push((r) => pgIlikeMatch(r[col], pat))
         return builder
       },
       or(expr) {
         const clauses = String(expr)
           .split(",")
           .map((c) => {
-            const m = c.trim().match(/^([^.]+)\.ilike\.%(.+)%$/i)
-            return m ? { col: m[1], val: m[2].toLowerCase() } : null
+            const m = c.trim().match(/^([^.]+)\.(ilike|eq)\.(.+)$/i)
+            if (!m) return null
+            checkCol(m[1])
+            return { col: m[1], op: m[2].toLowerCase(), val: m[3] }
           })
           .filter(Boolean)
         if (clauses.length > 0) {
-          items = items.filter((r) =>
+          filters.push((r) =>
             clauses.some((cl) =>
-              String(r[cl.col] ?? "")
-                .normalize("NFD")
-                .replace(/\p{Diacritic}/gu, "")
-                .toLowerCase()
-                .includes(cl.val),
+              cl.op === "eq" ? String(r[cl.col] ?? "") === cl.val : pgIlikeMatch(r[cl.col], cl.val),
             ),
           )
         }
         return builder
       },
-      order() {
+      order(col, opts = {}) {
+        orders.push({ col, ascending: opts.ascending !== false, nullsFirst: Boolean(opts.nullsFirst) })
         return builder
       },
       limit(n) {
-        items = items.slice(0, n)
+        limitCount = n
         return builder
       },
-      then(resolve) {
-        resolve({ data: items, error: null })
+      then(resolve, reject) {
+        try {
+          if (missingCol) {
+            resolve({ data: null, count: null, error: { code: "42703", message: `column public_catalog.${missingCol} does not exist` } })
+            return
+          }
+          let items = enrichedRows.filter((r) => filters.every((fn) => fn(r)))
+          const preLimitCount = items.length
+          if (orders.length > 0) {
+            items = [...items].sort((a, b) => {
+              for (const o of orders) {
+                const av = a[o.col]
+                const bv = b[o.col]
+                const aNull = av === null || av === undefined
+                const bNull = bv === null || bv === undefined
+                if (aNull && bNull) continue
+                if (aNull) return o.nullsFirst ? -1 : 1
+                if (bNull) return o.nullsFirst ? 1 : -1
+                const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv))
+                if (cmp !== 0) return o.ascending ? cmp : -cmp
+              }
+              return 0
+            })
+          }
+          if (typeof limitCount === "number") items = items.slice(0, limitCount)
+          resolve({ data: items, count: preLimitCount, error: null })
+        } catch (err) {
+          if (reject) reject(err)
+          else throw err
+        }
       },
     }
     return builder
@@ -199,22 +267,42 @@ describe("Agent searchProducts anti-vague and zero-substitution guards", () => {
   })
 })
 
-describe("Bancolombia & Wompi strict policy + Colombia PSE ramp", () => {
-  it("forbids Wompi, Bancolombia, Nequi, and bank code 1007 across helper & adapter", async () => {
+describe("PSP gateway policy + Colombia PSE ramp", () => {
+  it("forbids Wompi and direct Bancolombia/Nequi PSP providers while allowing Bancolombia (1007), Nequi (1507), and Daviplata (1551) as ACH PSE buyer banks", async () => {
     for (const bad of [
       { provider: "wompi" },
       { provider: "bancolombia" },
-      { bankCode: "1007" },
-      { bankName: "Bancolombia S.A." },
-      { bankName: "Nequi Colombia" },
+      { provider: "nequi" },
+      { provider: "bancolombia_qr" },
+      { provider: "grupo_bancolombia" },
+      { bankName: "Wompi PSE" },
     ]) {
       assert.throws(() => assertNonBancolombiaProvider(bad), ForbiddenBankProviderError)
     }
 
+    // Official ACH PSE buyer banks via ePayco / Davivienda are allowed
+    for (const okBank of [
+      { provider: "epayco_davivienda", bankCode: "1007", bankName: "Bancolombia" },
+      { provider: "epayco_davivienda", bankCode: "1507", bankName: "Nequi" },
+      { provider: "epayco_davivienda", bankCode: "1551", bankName: "Daviplata" },
+    ]) {
+      assert.doesNotThrow(() => assertNonBancolombiaProvider(okBank))
+    }
+
     assert.equal(
-      COLOMBIAN_PSE_BANKS.some((b) =>
-        /bancolombia|wompi|nequi|^1007$/i.test(`${b.name} ${b.code}`),
-      ),
+      COLOMBIAN_PSE_BANKS.some((b) => b.code === "1007" && b.name === "Bancolombia"),
+      true,
+    )
+    assert.equal(
+      COLOMBIAN_PSE_BANKS.some((b) => b.code === "1507" && b.name === "Nequi"),
+      true,
+    )
+    assert.equal(
+      COLOMBIAN_PSE_BANKS.some((b) => b.code === "1551" && b.name === "Daviplata"),
+      true,
+    )
+    assert.equal(
+      COLOMBIAN_PSE_BANKS.some((b) => /wompi/i.test(`${b.name} ${b.code}`)),
       false,
     )
 
@@ -222,7 +310,7 @@ describe("Bancolombia & Wompi strict policy + Colombia PSE ramp", () => {
     const denied = await adapter.initiatePseOnRamp({
       orderId: "00000000-0000-4000-8000-000000000001",
       userId: "user-1",
-      provider: "koywe",
+      provider: "wompi",
       bankCode: "1007",
       bankName: "Bancolombia",
       copAmount: 50000,

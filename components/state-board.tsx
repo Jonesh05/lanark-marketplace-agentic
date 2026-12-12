@@ -10,6 +10,7 @@ import {
   explorerAddressUrl,
   SETTLEMENT_SYMBOL,
 } from "@/lib/celo"
+import { fulfillmentBadge, paymentBadge } from "@/lib/orders/status-presenter"
 
 type SnapshotProduct = { id?: string; title: string }
 
@@ -28,6 +29,7 @@ type SnapshotOrder = {
   total_cusd_wei?: string | null
   status: string
   fulfillment_status?: string | null
+  payment_rail?: string | null
   tx_hash: string | null
   deposit_tx_hash?: string | null
   release_tx_hash?: string | null
@@ -87,37 +89,13 @@ function resolveOrderTitle(o: SnapshotOrder): string {
   return `Pedido ${formatOrderRef(o)}`
 }
 
-// User-facing truthful order state badge.
-function orderStatusLabel(status: string, fulfillmentStatus?: string | null): string {
-  if (fulfillmentStatus === "dispatched" || status === "dispatched") {
-    return "DESPACHADO"
+// Payment and fulfillment are independent axes: always show both.
+function orderStatusLabel(o: SnapshotOrder): string {
+  const payment = paymentBadge(o.status, o.payment_rail).label
+  if (!o.fulfillment_status || o.fulfillment_status === "pending_review") {
+    return payment.toUpperCase()
   }
-  if (fulfillmentStatus === "delivered" || status === "delivered") {
-    return "ENTREGADO"
-  }
-  switch (status) {
-    case "preinscribed":
-      return "POR AUTORIZAR"
-    case "pending":
-    case "awaiting_settlement":
-      return "POR PAGAR"
-    case "escrowed":
-    case "confirmed":
-      return "PAGADO · ON-CHAIN"
-    case "settled":
-      return "LIQUIDADO"
-    case "packed":
-    case "preparing":
-      return "EN PREPARACIÓN"
-    case "submitted":
-      return "ENVIADA"
-    case "failed":
-      return "FALLIDA"
-    case "disputed":
-      return "EN DISPUTA"
-    default:
-      return status.toUpperCase()
-  }
+  return `${payment} · ${fulfillmentBadge(o.fulfillment_status).label}`.toUpperCase()
 }
 
 export function StateBoard({ refreshKey }: { refreshKey: number }) {
@@ -132,13 +110,22 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
         setError(null)
         const res = await fetch("/api/state", { cache: "no-store" })
         if (!res.ok) {
-          if (!cancelled) setError(`state ${res.status}`)
+          if (!cancelled) {
+            setError(
+              res.status === 401
+                ? "Inicia sesión para ver tu actividad en vivo."
+                : "No pudimos actualizar tu actividad. Intenta de nuevo en unos segundos.",
+            )
+          }
           return
         }
         const json = (await res.json()) as Snapshot
         if (!cancelled) setSnap(json)
       } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "network error")
+        if (!cancelled) {
+          console.warn("[state-board] load failed:", e instanceof Error ? e.message : e)
+          setError("Sin conexión. Mostraremos tu actividad cuando vuelva la red.")
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -177,6 +164,11 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+      {error && (
+        <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+          {error} Mostrando la última información cargada.
+        </div>
+      )}
       <div className="flex items-center justify-between rounded-lg border border-border/60 bg-card/50 px-3 py-2.5">
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-3.5 w-3.5 text-accent" />
@@ -267,13 +259,13 @@ export function StateBoard({ refreshKey }: { refreshKey: number }) {
                   )}
                 </>
               }
-              badge={orderStatusLabel(o.status, o.fulfillment_status)}
+              badge={orderStatusLabel(o)}
             />
           )
         })}
       </Section>
 
-      <Section icon={Boxes} label={isShop ? "Mi inventario" : "Catálogo destacado"}>
+      <Section icon={Boxes} label={isShop ? "Mi inventario" : "Productos disponibles"}>
         {snap.products.length === 0 && (
           <div className="px-3 py-3 text-xs text-muted-foreground">Sin productos aún.</div>
         )}

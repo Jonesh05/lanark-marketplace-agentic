@@ -85,7 +85,13 @@ function normalizeOffer<T extends RawOfferRow>(o: T): T & Offer {
 
 // Dashboard is a Server Component. The role is set at sign-in and is the
 // source of truth here - no graduation prompts, no client-side branching.
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ onboarded?: string }>
+}) {
+  const resolvedParams = searchParams ? await searchParams : undefined
+  const justOnboarded = resolvedParams?.onboarded === "1"
   const supabase = await createClient()
   let user: { id: string } | null = null
   try {
@@ -245,6 +251,7 @@ export default async function DashboardPage() {
           orderItems={itemList}
           metrics={metrics}
           salesRollups={salesRollups}
+          justOnboarded={justOnboarded}
         />
       </div>
     )
@@ -253,6 +260,7 @@ export default async function DashboardPage() {
   // client
   let clientOffers: Offer[] = []
   let clientOrders: Order[] = []
+  let clientOrdersError: string | null = null
 
   try {
     const [offersRes, ordersRes] = await Promise.all([
@@ -289,6 +297,10 @@ export default async function DashboardPage() {
         .eq("client_id", user.id)
         .order("created_at", { ascending: false })
         .limit(20)
+      if (fallbackOrders.error) {
+        console.warn("[dashboard] client orders query failed:", fallbackOrders.error.message)
+        clientOrdersError = "No pudimos cargar tus pedidos. Recarga la página para intentarlo de nuevo."
+      }
       rawOrders = (fallbackOrders.data as RawOrderRow[] | null) ?? []
     }
 
@@ -299,6 +311,7 @@ export default async function DashboardPage() {
       "[dashboard] client hydration fallback:",
       err instanceof Error ? err.message : "unknown error",
     )
+    clientOrdersError = "No pudimos cargar tus pedidos. Recarga la página para intentarlo de nuevo."
   }
 
   return (
@@ -309,6 +322,7 @@ export default async function DashboardPage() {
         profile={profile}
         offers={clientOffers}
         orders={clientOrders}
+        error={clientOrdersError}
       />
     </div>
   )

@@ -7,6 +7,12 @@ import { ColombiaCoverageMap } from "@/components/location/colombia-coverage-map
 import { municipalityRegion } from "@/components/location/municipality-search"
 import { MarketplaceHeroBanner } from "@/components/marketplace-hero-banner"
 import { ProductRail } from "@/components/product-rail"
+import {
+  foldSpanishSearchText,
+  matchesFoldedSearchTokens,
+  tokenizeFoldedSearchQuery,
+} from "@/domain/value-objects/catalog-search"
+import { resolveCanonicalMarketplaceCategory } from "@/domain/value-objects/marketplace-taxonomy"
 import { regionCountryName, type RequestRegion } from "@/lib/geo"
 import type { MarketplaceData } from "./data"
 import {
@@ -24,16 +30,38 @@ export function MarketplaceHome({
   // Deliberately scoped to this mount; never mirror this state to storage/URL.
   const [region, setRegion] = React.useState(initialRegion)
   const items = rankDiscovery(data.items, region, productPlace)
-  const query = filter.q?.trim().toLocaleLowerCase("es") ?? ""
+  const foldedQuery = filter.q ? foldSpanishSearchText(filter.q) : ""
+  const queryTokens = tokenizeFoldedSearchQuery(filter.q)
   const productStores = new Set(items.map((item) => item.store_slug).filter(Boolean))
   const stores = data.stores.filter((store) => {
     if (filter.store && store.slug !== filter.store) return false
     if (filter.category && !productStores.has(store.slug)) return false
-    return !query || productStores.has(store.slug) ||
-      store.name.toLocaleLowerCase("es").includes(query) ||
-      (store.category ?? "").toLocaleLowerCase("es").includes(query)
+    if (!foldedQuery) return true
+    if (productStores.has(store.slug)) return true
+    if (queryTokens.length > 0) {
+      return matchesFoldedSearchTokens([store.name, store.category], queryTokens)
+    }
+    return foldSpanishSearchText(`${store.name} ${store.category ?? ""}`).includes(foldedQuery)
   })
   const activeStore = data.stores.find((store) => store.slug === filter.store)
+  const activeCategoryCanonical = filter.category
+    ? resolveCanonicalMarketplaceCategory(filter.category)
+    : null
+  const foldedActiveCategory = filter.category ? foldSpanishSearchText(filter.category) : ""
+  const activeCategoryLabel = filter.category
+    ? data.categories.find((category) => {
+        if (category.name === filter.category) return true
+        const categoryKey =
+          category.key ?? resolveCanonicalMarketplaceCategory(category.name)?.key ?? null
+        if (activeCategoryCanonical && categoryKey && activeCategoryCanonical.key === categoryKey) {
+          return true
+        }
+        return (
+          foldedActiveCategory.length > 0 &&
+          foldSpanishSearchText(category.name) === foldedActiveCategory
+        )
+      })?.name ?? filter.category
+    : undefined
   const hasFilters = Boolean(filter.q || filter.category || filter.store)
   const groups = groupDiscoveryProducts(items)
   return (
@@ -73,11 +101,20 @@ export function MarketplaceHome({
         </div>
         {hasFilters && (
           <div className="mb-5 flex flex-wrap items-center gap-2" aria-label="Filtros activos">
-            {(["q", "category", "store"] as const).map((key) => filter[key] && (
-              <Link key={key} href={discoveryHref(filter, { [key]: undefined })} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-border px-3 text-sm hover:border-accent" aria-label={`Quitar filtro ${key === "store" ? activeStore?.name ?? filter[key] : filter[key]}`}>
-                <span className="truncate">{key === "store" ? activeStore?.name ?? filter[key] : filter[key]}</span><CloseIcon className="size-4 shrink-0" />
-              </Link>
-            ))}
+            {(["q", "category", "store"] as const).map((key) => {
+              if (!filter[key]) return null
+              const chipLabel =
+                key === "store"
+                  ? activeStore?.name ?? filter[key]
+                  : key === "category"
+                    ? activeCategoryLabel ?? filter[key]
+                    : filter[key]
+              return (
+                <Link key={key} href={discoveryHref(filter, { [key]: undefined })} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-border px-3 text-sm hover:border-accent" aria-label={`Quitar filtro ${chipLabel}`}>
+                  <span className="truncate">{chipLabel}</span><CloseIcon className="size-4 shrink-0" />
+                </Link>
+              )
+            })}
             <Link href="/" className="inline-flex min-h-11 items-center px-3 text-sm text-accent underline underline-offset-4">Limpiar filtros</Link>
           </div>
         )}

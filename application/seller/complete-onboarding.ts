@@ -31,6 +31,10 @@ import {
 } from "@/domain/value-objects/seller-onboarding"
 import { resolveCanonicalMarketplaceCategory } from "@/domain/value-objects/marketplace-taxonomy"
 import {
+  buildMerchantActivationPipeline,
+  type MerchantActivationPipeline,
+} from "@/domain/value-objects/merchant-activation-agent"
+import {
   computeCreatePayloadFingerprint,
   normalizeProductSku,
   normalizeProductVariant,
@@ -81,6 +85,7 @@ export type CompleteSellerOnboardingActionResult =
       celoRailStatus: SettlementRailStatus
       fiatSplitStatus: SettlementRailStatus
       agentActionPlan: readonly AgentOnboardingTask[]
+      activationPipeline: MerchantActivationPipeline
       productCount: number
       createdProductIds: string[]
       warning?: string
@@ -334,6 +339,14 @@ function isMissingColumnErrorForAny(
   if (error.code !== "42703" && error.code !== "PGRST204") return false
   const text = errorText(error)
   return columns.some((col) => new RegExp(`\\b${col}\\b`).test(text))
+}
+
+function isCheckConstraintViolation(
+  error: OnboardingDbError | null | undefined,
+): boolean {
+  if (!error) return false
+  if (error.code === "23514") return true
+  return errorText(error).includes("violates check constraint")
 }
 
 function isTaxCodeCheckViolationError(
@@ -1357,6 +1370,7 @@ type PersistSimpleKycOutcome =
       publiclyVisible: boolean
       celoRailStatus: SettlementRailStatus
       fiatSplitStatus: SettlementRailStatus
+      legacySchemaFallback?: boolean
       warning?: string
     }
   | {
@@ -1526,80 +1540,107 @@ async function persistSimplePlatformKyc(
       ? "active"
       : "inactive"
 
-  const baseKycRow: Record<string, unknown> = {
-    store_id: storeId,
-    owner_id: userId,
-    tax_id_encrypted: cryptoData.taxIdEncrypted,
-    tax_id_iv: cryptoData.taxIdIv,
-    tax_id_auth_tag: cryptoData.taxIdAuthTag,
-    tax_id_salt: cryptoData.taxIdSalt,
-    tax_id_hash: cryptoData.docHash,
-    tax_id_masked: documentMasked,
-    kyc_provider: "lanark_internal",
-    ley_1581_consent_version: SIMPLE_KYC_CONSENT_VERSION,
-    ley_1581_consented_at: nowIso,
-    review_status: targetKycStatus,
-    reviewed_at: nowIso,
-    updated_at: nowIso,
+  let effectiveKycStatus: SellerKycStatusResult = targetKycStatus
+  let effectiveStage: StoreOnboardingStage = targetStage
+  let legacySchemaFallback = false
+
+  const runKycUpsert = async (
+    reviewStatus: SellerKycStatusResult,
+  ): Promise<OnboardingDbResponse> => {
+    const baseKycRow: Record<string, unknown> = {
+      store_id: storeId,
+      owner_id: userId,
+      tax_id_encrypted: cryptoData.taxIdEncrypted,
+      tax_id_iv: cryptoData.taxIdIv,
+      tax_id_auth_tag: cryptoData.taxIdAuthTag,
+      tax_id_salt: cryptoData.taxIdSalt,
+      tax_id_hash: cryptoData.docHash,
+      tax_id_masked: documentMasked,
+      kyc_provider: "lanark_internal",
+      ley_1581_consent_version: SIMPLE_KYC_CONSENT_VERSION,
+      ley_1581_consented_at: nowIso,
+      review_status: reviewStatus,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    }
+
+    const additiveKycRow: Record<string, unknown> = {
+      ...baseKycRow,
+      document_type: kyc.documentType,
+      document_masked: documentMasked,
+      kyc_tier: "simple_platform",
+      legal_name_masked: cryptoData.legalNameMasked,
+      contact_phone_hash: cryptoData.phoneHash,
+      ...(rutStoragePath ? { rut_storage_path: rutStoragePath } : {}),
+    }
+
+    const fullKycRow: Record<string, unknown> = {
+      ...additiveKycRow,
+      person_type: kyc.personType,
+      dian_dv: dianDv,
+      action_required_fields: [],
+      ...(splitPayout && splitEntity && splitCrypto
+        ? {
+            split_entity_code: splitPayout.entityCode,
+            split_entity_name: splitEntity.name,
+            split_account_type: splitPayout.accountType,
+            split_account_masked: splitCrypto.masked,
+            split_account_encrypted: splitCrypto.encrypted,
+            split_account_iv: splitCrypto.iv,
+            split_account_auth_tag: splitCrypto.authTag,
+            split_account_hash: splitCrypto.hash,
+            split_holder_verified: true,
+          }
+        : {}),
+      ...(kyc.acceptMandateContract === true
+        ? {
+            mandate_version: LANARK_MANDATE_CONTRACT_VERSION,
+            mandate_accepted_at: nowIso,
+            mandate_accepted_ip_hash: mandateIpHash,
+          }
+        : {}),
+    }
+
+    let res = await resolveQuery(
+      kycDb.from("store_kyc_records").upsert(fullKycRow, { onConflict: "store_id" }),
+    )
+
+    if (
+      res.error &&
+      isMissingColumnErrorForAny(res.error, KYC_PROGRESSIVE_COLUMNS)
+    ) {
+      res = await resolveQuery(
+        kycDb.from("store_kyc_records").upsert(additiveKycRow, { onConflict: "store_id" }),
+      )
+    }
+
+    if (
+      res.error &&
+      isMissingColumnErrorForAny(res.error, KYC_ADDITIVE_COLUMNS)
+    ) {
+      res = await resolveQuery(
+        kycDb.from("store_kyc_records").upsert(baseKycRow, { onConflict: "store_id" }),
+      )
+    }
+
+    return res
   }
 
-  const additiveKycRow: Record<string, unknown> = {
-    ...baseKycRow,
-    document_type: kyc.documentType,
-    document_masked: documentMasked,
-    kyc_tier: "simple_platform",
-    legal_name_masked: cryptoData.legalNameMasked,
-    contact_phone_hash: cryptoData.phoneHash,
-    ...(rutStoragePath ? { rut_storage_path: rutStoragePath } : {}),
-  }
+  let kycUpsertRes = await runKycUpsert(effectiveKycStatus)
 
-  const fullKycRow: Record<string, unknown> = {
-    ...additiveKycRow,
-    person_type: kyc.personType,
-    dian_dv: dianDv,
-    action_required_fields: [],
-    ...(splitPayout && splitEntity && splitCrypto
-      ? {
-          split_entity_code: splitPayout.entityCode,
-          split_entity_name: splitEntity.name,
-          split_account_type: splitPayout.accountType,
-          split_account_masked: splitCrypto.masked,
-          split_account_encrypted: splitCrypto.encrypted,
-          split_account_iv: splitCrypto.iv,
-          split_account_auth_tag: splitCrypto.authTag,
-          split_account_hash: splitCrypto.hash,
-          split_holder_verified: true,
-        }
-      : {}),
-    ...(kyc.acceptMandateContract === true
-      ? {
-          mandate_version: LANARK_MANDATE_CONTRACT_VERSION,
-          mandate_accepted_at: nowIso,
-          mandate_accepted_ip_hash: mandateIpHash,
-        }
-      : {}),
-  }
-
-  let kycUpsertRes = await resolveQuery(
-    kycDb.from("store_kyc_records").upsert(fullKycRow, { onConflict: "store_id" }),
-  )
-
+  // Legacy DB schema compatibility: when 2026_12_11_progressive_onboarding_split.sql
+  // has not been applied yet, `review_status` CHECK only allows
+  // ('pending', 'under_review', 'verified', 'rejected'). Never self-promote to
+  // 'verified'; degrade cleanly to 'under_review'.
   if (
     kycUpsertRes.error &&
-    isMissingColumnErrorForAny(kycUpsertRes.error, KYC_PROGRESSIVE_COLUMNS)
+    effectiveKycStatus === "pending_review" &&
+    isCheckConstraintViolation(kycUpsertRes.error)
   ) {
-    kycUpsertRes = await resolveQuery(
-      kycDb.from("store_kyc_records").upsert(additiveKycRow, { onConflict: "store_id" }),
-    )
-  }
-
-  if (
-    kycUpsertRes.error &&
-    isMissingColumnErrorForAny(kycUpsertRes.error, KYC_ADDITIVE_COLUMNS)
-  ) {
-    kycUpsertRes = await resolveQuery(
-      kycDb.from("store_kyc_records").upsert(baseKycRow, { onConflict: "store_id" }),
-    )
+    effectiveKycStatus = "under_review"
+    effectiveStage = "staging"
+    legacySchemaFallback = true
+    kycUpsertRes = await runKycUpsert(effectiveKycStatus)
   }
 
   if (kycUpsertRes.error) {
@@ -1631,6 +1672,8 @@ async function persistSimplePlatformKyc(
 
     console.error("[seller-onboarding] store_kyc_records upsert failed", {
       code: kycUpsertRes.error.code ?? null,
+      message: kycUpsertRes.error.message ?? null,
+      details: kycUpsertRes.error.details ?? null,
     })
     return {
       ok: false,
@@ -1670,42 +1713,86 @@ async function persistSimplePlatformKyc(
       ),
     )
 
-  let storeKycUpdateRes = await runStoreKycUpdate({
-    kyc_status: targetKycStatus,
-    kyc_tier: "simple_platform",
-    onboarding_stage: targetStage,
-    celo_rail_status: targetCeloRail,
-    fiat_split_status: targetFiatSplit,
-    active: true,
-    updated_at: nowIso,
-  })
-
-  if (
-    storeKycUpdateRes.error &&
-    isMissingColumnErrorForAny(storeKycUpdateRes.error, STORE_PROGRESSIVE_COLUMNS)
-  ) {
-    storeKycUpdateRes = await runStoreKycUpdate({
-      kyc_status: targetKycStatus,
+  const runStoreKycUpdateWithColumnFallbacks = async (
+    statusToWrite: SellerKycStatusResult,
+    stageToWrite: StoreOnboardingStage,
+  ): Promise<OnboardingDbResponse> => {
+    let res = await runStoreKycUpdate({
+      kyc_status: statusToWrite,
       kyc_tier: "simple_platform",
+      onboarding_stage: stageToWrite,
+      celo_rail_status: targetCeloRail,
+      fiat_split_status: targetFiatSplit,
       active: true,
       updated_at: nowIso,
     })
+
+    if (
+      res.error &&
+      isMissingColumnErrorForAny(res.error, STORE_PROGRESSIVE_COLUMNS)
+    ) {
+      legacySchemaFallback = true
+      res = await runStoreKycUpdate({
+        kyc_status: statusToWrite,
+        kyc_tier: "simple_platform",
+        active: true,
+        updated_at: nowIso,
+      })
+    }
+
+    if (
+      res.error &&
+      isMissingColumnErrorForAny(res.error, ["kyc_tier"])
+    ) {
+      legacySchemaFallback = true
+      res = await runStoreKycUpdate({
+        kyc_status: statusToWrite,
+        active: true,
+        updated_at: nowIso,
+      })
+    }
+
+    if (
+      res.error &&
+      isMissingColumnErrorForAny(res.error, ["updated_at"])
+    ) {
+      res = await runStoreKycUpdate({
+        kyc_status: statusToWrite,
+        active: true,
+      })
+    }
+
+    return res
   }
 
+  let storeKycUpdateRes = await runStoreKycUpdateWithColumnFallbacks(
+    effectiveKycStatus,
+    effectiveStage,
+  )
+
+  // Legacy DB schema compatibility: when `stores_kyc_status_chk` only allows
+  // ('pending', 'under_review', 'verified', 'rejected'), Postgres rejects
+  // 'pending_review' with 23514. Zero-trust: NEVER self-promote to 'verified';
+  // fall back to 'under_review' + 'staging' and queue activation_sync.
   if (
     storeKycUpdateRes.error &&
-    isMissingColumnErrorForAny(storeKycUpdateRes.error, ["kyc_tier"])
+    effectiveKycStatus === "pending_review" &&
+    isCheckConstraintViolation(storeKycUpdateRes.error)
   ) {
-    storeKycUpdateRes = await runStoreKycUpdate({
-      kyc_status: targetKycStatus,
-      active: true,
-      updated_at: nowIso,
-    })
+    effectiveKycStatus = "under_review"
+    effectiveStage = "staging"
+    legacySchemaFallback = true
+    storeKycUpdateRes = await runStoreKycUpdateWithColumnFallbacks(
+      effectiveKycStatus,
+      effectiveStage,
+    )
   }
 
   if (storeKycUpdateRes.error) {
     console.error("[seller-onboarding] store kyc_status update failed", {
       code: storeKycUpdateRes.error.code ?? null,
+      message: storeKycUpdateRes.error.message ?? null,
+      details: storeKycUpdateRes.error.details ?? null,
     })
     return {
       ok: false,
@@ -1713,18 +1800,29 @@ async function persistSimplePlatformKyc(
     }
   }
 
-  const visibility = resolveStoreVisibilityStatus(targetKycStatus, {
-    precheckApproved: targetStage === "live",
+  const visibility = resolveStoreVisibilityStatus(effectiveKycStatus, {
+    precheckApproved: effectiveStage === "live",
   })
 
   return {
     ok: true,
-    kycStatus: targetKycStatus,
+    kycStatus: effectiveKycStatus,
     kycTier: "simple_platform",
-    onboardingStage: targetStage,
+    onboardingStage: effectiveStage,
     publiclyVisible: visibility.isPubliclyVisible,
     celoRailStatus: targetCeloRail,
     fiatSplitStatus: targetFiatSplit,
+    ...(legacySchemaFallback
+      ? {
+          legacySchemaFallback: true,
+          ...(effectiveKycStatus === "under_review"
+            ? {
+                warning:
+                  "Guardamos tu registro KYC en revisión. El agente LANARK sincronizará la activación progresiva de tu comercio.",
+              }
+            : {}),
+        }
+      : {}),
   }
 }
 
@@ -2496,6 +2594,7 @@ export async function completeSellerOnboardingUseCase(
   let publiclyVisible: boolean
   let celoRailStatus: SettlementRailStatus
   let fiatSplitStatus: SettlementRailStatus
+  let legacySchemaFallback = false
   let kycWarning: string | undefined
 
   if (kycSubmit !== null) {
@@ -2542,6 +2641,7 @@ export async function completeSellerOnboardingUseCase(
     publiclyVisible = kycOutcome.publiclyVisible
     celoRailStatus = kycOutcome.celoRailStatus
     fiatSplitStatus = kycOutcome.fiatSplitStatus
+    legacySchemaFallback = Boolean(kycOutcome.legacySchemaFallback)
     kycWarning = kycOutcome.warning
   } else {
     // `keep-current` was fully validated in preflight: no KYC writes happen.
@@ -2566,7 +2666,7 @@ export async function completeSellerOnboardingUseCase(
         kycStatus === "pending_review" ||
         kycStatus === "under_review"
 
-  const agentActionPlan = buildStoreAgentActionPlan({
+  const baseAgentActionPlan = buildStoreAgentActionPlan({
     kycStatus,
     onboardingStage,
     celoRailStatus,
@@ -2574,6 +2674,48 @@ export async function completeSellerOnboardingUseCase(
     hasEpaycoMerchantId: Boolean(existingStore?.epaycoMerchantId),
     hasCeloWallet,
     hasRutDocument,
+    actionRequiredFields: [],
+  })
+
+  const agentActionPlan: readonly AgentOnboardingTask[] = legacySchemaFallback
+    ? [
+        ...baseAgentActionPlan,
+        {
+          code: "activation_sync",
+          priority: "medium",
+          owner: "agent",
+          field: "onboarding_stage",
+          summary:
+            "Sincronizar el estado de activación progresiva de tu comercio desde compatibilidad legacy (under_review).",
+        },
+      ]
+    : baseAgentActionPlan
+
+  const activationPipeline = buildMerchantActivationPipeline({
+    storeExists: true,
+    storeName: store.storeName,
+    hasTerritory: true,
+    kycStatus,
+    onboardingStage,
+    publiclyVisible,
+    hasRutDocument,
+    mandateAccepted:
+      kycSubmit !== null
+        ? kycSubmit.decision.data.acceptMandateContract === true
+        : kycStatus === "verified" ||
+          kycStatus === "pending_review" ||
+          kycStatus === "under_review",
+    hasSplitPayoutAccount:
+      kycSubmit !== null
+        ? kycSubmit.splitPayout !== null
+        : Boolean(existingStore?.epaycoMerchantId) ||
+          fiatSplitStatus === "active" ||
+          fiatSplitStatus === "pending_activation",
+    hasEpaycoMerchantId: Boolean(existingStore?.epaycoMerchantId),
+    fiatSplitStatus,
+    hasCeloWallet,
+    celoRailStatus,
+    legacySchemaFallback,
     actionRequiredFields: [],
   })
 
@@ -2591,6 +2733,7 @@ export async function completeSellerOnboardingUseCase(
       celoRailStatus,
       fiatSplitStatus,
       agentActionPlan,
+      activationPipeline,
       productCount: activeCatalog.length,
       createdProductIds: activeCatalog.map((product) => product.id),
       ...(kycWarning ? { warning: kycWarning } : {}),
@@ -2610,6 +2753,7 @@ export async function completeSellerOnboardingUseCase(
       celoRailStatus,
       fiatSplitStatus,
       agentActionPlan,
+      activationPipeline,
       productCount: deferredActiveCatalogCount,
       createdProductIds: [],
       ...(kycWarning ? { warning: kycWarning } : {}),
@@ -2741,6 +2885,7 @@ export async function completeSellerOnboardingUseCase(
     celoRailStatus,
     fiatSplitStatus,
     agentActionPlan,
+    activationPipeline,
     productCount,
     createdProductIds,
     ...(kycWarning ? { warning: kycWarning } : {}),

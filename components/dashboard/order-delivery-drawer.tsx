@@ -37,10 +37,13 @@ import {
 } from "@/app/actions/vault"
 import type { PlaintextDeliveryRecord } from "@/lib/vault/funded-pin"
 import { releaseOrder } from "@/app/actions/settlement"
+import { canReleaseEscrow } from "@/domain/value-objects/order-payment-phase"
+import { paymentBadge } from "@/lib/orders/status-presenter"
 
 export interface OrderDeliveryDrawerProps {
   orderId: string
   orderStatus: string
+  paymentRail?: string | null
   purchaseRef?: string | null
 }
 
@@ -96,6 +99,7 @@ function shortHex(value: string | null | undefined): string {
 export function OrderDeliveryDrawer({
   orderId,
   orderStatus,
+  paymentRail,
   purchaseRef,
 }: OrderDeliveryDrawerProps) {
   const [open, setOpen] = useState(false)
@@ -115,6 +119,9 @@ export function OrderDeliveryDrawer({
   const [releaseTxUrl, setReleaseTxUrl] = useState<string | null>(null)
 
   const isFunded = FUNDED_STATES.has(orderMeta?.status ?? orderStatus)
+  const currentStatus = orderMeta?.status ?? orderStatus
+  const paymentLabel = paymentBadge(currentStatus, paymentRail).label
+  const canRelease = canReleaseEscrow(currentStatus, paymentRail)
   const fulfillmentStatus = orderMeta?.fulfillmentStatus ?? "pending_review"
   const isDispatched =
     fulfillmentStatus === "dispatched" ||
@@ -326,9 +333,9 @@ export function OrderDeliveryDrawer({
                 }
               >
                 {isDeliveredAndVerified
-                  ? "Entrega Verificada (PIN ✓)"
+                  ? `PIN ✓ · ${paymentLabel}`
                   : isFunded
-                    ? "Pago asegurado en Escrow"
+                    ? paymentLabel
                     : "Por asegurar pago"}
               </span>
             </div>
@@ -527,12 +534,14 @@ export function OrderDeliveryDrawer({
                             PIN de recepción verificado · Entrega confirmada
                           </strong>
                           <span className="text-emerald-300/90">
-                            La entrega quedó registrada en el historial de dominio y el contrato de garantía está desbloqueado para liberar tus fondos.
+                            {canRelease
+                              ? "La entrega quedó registrada en el historial de dominio y el contrato de garantía está desbloqueado para liberar tus fondos."
+                              : `La entrega quedó registrada en el historial de dominio. Estado del pago: ${paymentLabel}.`}
                           </span>
                         </div>
                       </div>
 
-                      {orderMeta?.status !== "settled" && !releaseTxUrl ? (
+                      {canRelease && !releaseTxUrl ? (
                         <Button
                           type="button"
                           size="sm"

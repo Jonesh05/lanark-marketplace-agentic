@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import createJiti from "jiti"
 
-// Production POST, with only framework/session boundaries doubled.
+// Production GET/POST, with only framework/session boundaries doubled.
 const productionJiti = createJiti(fileURLToPath(import.meta.url), { alias: { "@": process.cwd() } })
 const { productUnitPriceWeiStr } = productionJiti("../lib/pricing.ts")
 const doubles = mkdtempSync(join(tmpdir(), "lanark-shopping-list-"))
@@ -31,7 +31,7 @@ const jiti = createJiti(fileURLToPath(import.meta.url), {
     "@": process.cwd(),
   },
 })
-const { POST } = jiti("../app/api/shopping-list/route.ts")
+const { GET, POST } = jiti("../app/api/shopping-list/route.ts")
 
 const BUYER = "11111111-1111-4111-8111-111111111111"
 const SELLER = "22222222-2222-4222-8222-222222222222"
@@ -45,7 +45,7 @@ const failure = () => ({ data: null, error: { code: "42501", message: "private d
 
 function install({
   user = { id: BUYER }, authError = null, profile = ok({ role: "client" }),
-  product = ok(listing()), existingCart = null, existingItem = null, priceError = false,
+  product = ok(listing()), existingCart = null, existingItem = null, cartItems = ok([]), priceError = false,
 } = {}) {
   const calls = []
   const answer = (call) => {
@@ -55,7 +55,8 @@ function install({
     if (call.table === "carts") return ok(operation("insert") ? { id: "cart-1" } : existingCart)
     if (call.table === "cart_items") {
       const write = operation("insert") ?? operation("update")
-      return ok(write ? { id: "item-1", ...write[1][0] } : existingItem)
+      if (write) return ok({ id: "item-1", ...write[1][0] })
+      return operation("maybeSingle") ? ok(existingItem) : cartItems
     }
     throw new Error(`Unexpected table: ${call.table}`)
   }
@@ -89,6 +90,47 @@ const noCartAccess = (state) => {
   assert.equal(writes(state).length, 0)
   assert.equal(state.calls.some((call) => ["carts", "cart_items"].includes(call.table)), false)
 }
+
+describe("shopping-list GET read-only behavior", () => {
+  it("returns 200 empty unauthenticated payload with zero DB calls when unauthenticated", async () => {
+    for (const session of [{ user: null }, { authError: { message: "expired" } }]) {
+      const state = install(session)
+      const response = await GET()
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), { ok: true, authenticated: false, items: [] })
+      assert.equal(state.calls.length, 0)
+      assert.equal(writes(state).length, 0)
+    }
+  })
+
+  it("returns 200 empty authenticated payload with zero writes when user has no open cart", async () => {
+    const state = install({ existingCart: null })
+    const response = await GET()
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true, authenticated: true, items: [] })
+    assert.deepEqual(state.calls.map((call) => call.table), ["carts"])
+    assert.equal(writes(state).length, 0)
+  })
+
+  it("returns existing open cart items for an authenticated user without creating or modifying rows", async () => {
+    const items = [
+      {
+        id: "item-1",
+        cart_id: "cart-1",
+        product_id: PRODUCT,
+        quantity: 3,
+        products: { title: "Café", image_url: null, thumbnail_url: null, price_cop: 12500 },
+      },
+    ]
+    const state = install({ existingCart: { id: "cart-1" }, cartItems: ok(items) })
+    const response = await GET()
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ok: true, authenticated: true, items })
+    assert.deepEqual(state.calls.map((call) => call.table), ["carts", "cart_items"])
+    assert.deepEqual(argsOf(state.calls[1], "eq"), ["cart_id", "cart-1"])
+    assert.equal(writes(state).length, 0)
+  })
+})
 
 describe("shopping-list POST authorization and pre-write validation", () => {
   it("denies unauthenticated or failed sessions without querying a cart", async () => {

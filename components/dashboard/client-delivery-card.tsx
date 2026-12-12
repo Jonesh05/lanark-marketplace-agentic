@@ -24,6 +24,7 @@ import {
 } from "@/app/actions/vault"
 import type { DeliverySlotKind } from "@/lib/vault/funded-pin"
 import type { Profile } from "@/lib/types"
+import { paymentBadge } from "@/lib/orders/status-presenter"
 
 export type ClientProfileWithDelivery = Profile & {
   delivery_address?: string | null
@@ -40,6 +41,7 @@ export interface ClientDeliveryOrderSummary {
   deposit_tx_hash?: string | null
   release_tx_hash?: string | null
   escrow_address?: string | null
+  payment_rail?: string | null
 }
 
 export interface ClientDeliveryCardProps {
@@ -169,7 +171,6 @@ export function ClientDeliveryCard({
     activeReceipt?.txHash ??
     matchedOrder?.deposit_tx_hash ??
     matchedOrder?.tx_hash ??
-    matchedOrder?.release_tx_hash ??
     null
   const activeReleaseTxHash =
     activeReceipt?.releaseTxHash ?? matchedOrder?.release_tx_hash ?? null
@@ -234,6 +235,10 @@ export function ClientDeliveryCard({
     activeReceipt &&
       (activeReceipt.verified || activeReceipt.fulfillmentStatus === "delivered"),
   )
+  const isGatewayRail = matchedOrder?.payment_rail === "pse_colombia"
+  const activePaymentLabel = activeReceipt
+    ? paymentBadge(activeReceipt.orderStatus, matchedOrder?.payment_rail).label
+    : null
 
   return (
     <section className="overflow-hidden rounded-xl border border-border/70 bg-card">
@@ -326,16 +331,16 @@ export function ClientDeliveryCard({
                     </div>
 
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground">
+                      {activePaymentLabel}
                       {isDelivered ? (
                         <>
+                          {" · "}
                           <CheckCircle2 className="h-3 w-3 text-emerald-400" />
                           Entregado
                         </>
                       ) : activeReceipt.fulfillmentStatus === "dispatched" ? (
-                        "En camino"
-                      ) : (
-                        "Pago asegurado"
-                      )}
+                        " · En camino"
+                      ) : null}
                     </span>
                   </div>
 
@@ -357,7 +362,7 @@ export function ClientDeliveryCard({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
-                    <span className="text-muted-foreground">Celoscan</span>
+                    <span className="text-muted-foreground">{isGatewayRail ? "Comprobante" : "Celoscan"}</span>
                     {activeEscrowAddress ? (
                       <a
                         href={`https://celoscan.io/address/${activeEscrowAddress}`}
@@ -394,7 +399,11 @@ export function ClientDeliveryCard({
                       </a>
                     ) : null}
 
-                    {!activeEscrowAddress &&
+                    {isGatewayRail ? (
+                      <span className="text-muted-foreground">
+                        Pago confirmado por PSE · ePayco (sin transacción on-chain)
+                      </span>
+                    ) : !activeEscrowAddress &&
                       !activeDepositTxHash &&
                       !activeReleaseTxHash && (
                         <span className="text-muted-foreground">Confirmando en red…</span>

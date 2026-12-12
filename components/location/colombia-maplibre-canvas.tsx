@@ -11,9 +11,11 @@ import {
   type LngLatBoundsLike,
   type MapLayerMouseEvent,
   type MapMouseEvent,
+  type MapStyleImageMissingEvent,
   type StyleSpecification,
 } from "maplibre-gl"
 import type { ActiveMunicipalityCoverage } from "@/domain/ports/territory.port"
+import { stripUnavailableSpritePatterns } from "@/lib/map/style"
 
 const OPENFREEMAP_DARK_STYLE = "https://tiles.openfreemap.org/styles/dark"
 const COLOMBIA_CENTER: [number, number] = [-74.1, 4.6]
@@ -147,6 +149,15 @@ function isGeoJsonSource(source: unknown): source is GeoJSONSource {
     "setData" in source &&
     typeof (source as { setData?: unknown }).setData === "function"
   )
+}
+
+function registerTransparentFallbackImage(map: MapLibreMap, id: string): void {
+  if (!id || map.hasImage(id)) return
+  map.addImage(id, {
+    width: 1,
+    height: 1,
+    data: new Uint8Array([0, 0, 0, 0]),
+  })
 }
 
 function resolveStyleFontStack(map: MapLibreMap): string[] {
@@ -333,6 +344,8 @@ export function ColombiaMapLibreCanvas({
       map = new MapLibreMap({
         container,
         style: OPENFREEMAP_DARK_STYLE,
+        transformStyle: (_previousStyle, nextStyle) =>
+          stripUnavailableSpritePatterns(nextStyle),
         center: COLOMBIA_CENTER,
         zoom: COLOMBIA_DEFAULT_ZOOM,
         minZoom: 4,
@@ -347,8 +360,20 @@ export function ColombiaMapLibreCanvas({
     }
 
     mapRef.current = map
+    if (typeof map.setMissingStyleImageResolver === "function") {
+      map.setMissingStyleImageResolver((id: string) => {
+        if (!isUnmounted) {
+          registerTransparentFallbackImage(map, id)
+        }
+      })
+    }
     map.addControl(new AttributionControl({ compact: true }), "bottom-right")
     map.addControl(new NavigationControl({ showCompass: false }), "top-right")
+
+    const handleStyleImageMissing = (event: MapStyleImageMissingEvent): void => {
+      if (isUnmounted) return
+      registerTransparentFallbackImage(map, event.id)
+    }
 
     const handleStyleLoad = (): void => {
       if (isUnmounted) return
@@ -413,6 +438,7 @@ export function ColombiaMapLibreCanvas({
       onInspectInactiveZoneRef.current?.()
     }
 
+    map.on("styleimagemissing", handleStyleImageMissing)
     map.on("style.load", handleStyleLoad)
     map.on("error", handleError)
     map.on("mouseenter", HALO_LAYER_ID, handleHoverMove)
@@ -424,6 +450,10 @@ export function ColombiaMapLibreCanvas({
     return () => {
       isUnmounted = true
       mapRef.current = null
+      if (typeof map.setMissingStyleImageResolver === "function") {
+        map.setMissingStyleImageResolver(null)
+      }
+      map.off("styleimagemissing", handleStyleImageMissing)
       map.off("style.load", handleStyleLoad)
       map.off("error", handleError)
       map.off("mouseenter", HALO_LAYER_ID, handleHoverMove)

@@ -5,6 +5,7 @@ import { formatUnits } from "viem"
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
+import { buildPseReturnUrl } from "@/lib/pse-return"
 import {
   assertNonBancolombiaProvider,
   COLOMBIAN_PSE_BANKS,
@@ -307,7 +308,7 @@ export async function POST(req: Request) {
           ok: false,
           error: "unsupported_bank",
           message:
-            "El banco seleccionado no está habilitado en nuestra lista PSE sin Bancolombia.",
+            "El banco seleccionado no está habilitado en nuestra lista de bancos PSE Colombia.",
         },
         { status: 400 },
       )
@@ -455,7 +456,7 @@ export async function POST(req: Request) {
     }
 
     const origin = resolveCanonicalOrigin(req.url)
-    const returnUrl = `${origin}/dashboard?pay=${encodeURIComponent(order.id)}&pse=returned`
+    const returnUrl = buildPseReturnUrl(origin, order.id)
     const webhookUrl = `${origin}/api/payments/pse/webhook`
     const clientIp = extractClientIp(req.headers)
     const orderRef =

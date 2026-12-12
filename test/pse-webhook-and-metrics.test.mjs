@@ -330,16 +330,16 @@ describe("ePayco native confirmation webhook (x_signature SHA-256 & x_cod_respon
     assert.equal(mapEpaycoResponseCode(undefined), null)
   })
 
-  it("POST parses application/x-www-form-urlencoded ePayco webhooks, enforces Bancolombia 403 and fails closed 401", async () => {
+  it("POST parses application/x-www-form-urlencoded ePayco webhooks, enforces Wompi 403 and fails closed 401", async () => {
     const prevCustId = process.env.EPAYCO_P_CUST_ID
     const prevPKey = process.env.EPAYCO_P_KEY
     process.env.EPAYCO_P_CUST_ID = CUST_ID
     process.env.EPAYCO_P_KEY = P_KEY
 
     try {
-      // 1. Forbidden Bancolombia bank in form-urlencoded payload -> 403
+      // 1. Forbidden Wompi gateway reference in form-urlencoded payload -> 403
       const forbiddenBody = new URLSearchParams(
-        makeValidEpaycoPayload({ x_bank_name: "Bancolombia" }),
+        makeValidEpaycoPayload({ x_bank_name: "Wompi PSE" }),
       ).toString()
       const forbiddenRes = await pseWebhookPost(
         new Request("https://lanark.local/api/payments/pse/webhook", {
@@ -352,7 +352,20 @@ describe("ePayco native confirmation webhook (x_signature SHA-256 & x_cod_respon
       const forbiddenJson = await forbiddenRes.json()
       assert.equal(forbiddenJson.error, "bancolombia_provider_forbidden")
 
-      // 2. Tampered x_signature in form-urlencoded payload -> 401
+      // 2. Bancolombia as ACH PSE buyer bank with tampered signature fails at 401 (NOT 403)
+      const bancolombiaBadSigBody = new URLSearchParams(
+        makeValidEpaycoPayload({ x_bank_name: "Bancolombia", x_signature: "0".repeat(64) }),
+      ).toString()
+      const bancolombiaBadSigRes = await pseWebhookPost(
+        new Request("https://lanark.local/api/payments/pse/webhook", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: bancolombiaBadSigBody,
+        }),
+      )
+      assert.equal(bancolombiaBadSigRes.status, 401)
+
+      // 3. Tampered x_signature in form-urlencoded payload -> 401
       const badSigBody = new URLSearchParams(
         makeValidEpaycoPayload({ x_signature: "0".repeat(64) }),
       ).toString()

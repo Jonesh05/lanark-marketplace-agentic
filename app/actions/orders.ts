@@ -199,6 +199,8 @@ export async function confirmOrder(orderId: string, txHash?: string) {
           txHash: existingTx,
           deliveryVaultId: order.delivery_vault_id,
         })
+        // Already funded is a success for the caller, not an error.
+        return { ok: true as const, status: order.status, alreadyProcessed: true as const }
       }
       return { ok: false as const, error: "Order is no longer pending", status: order.status }
     }

@@ -1,13 +1,38 @@
 import { tool } from "ai"
 import { z } from "zod"
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { erc20Abi, isAddress } from "viem"
-import { USDM_ADDRESS, publicClient, USDMWeiToHuman } from "@/lib/celo"
+import { erc20Abi, formatUnits, isAddress } from "viem"
+import { USDM_ADDRESS, USDM_DECIMALS, publicClient, USDMWeiToHuman } from "@/lib/celo"
 import { formatCopm } from "@/lib/currency"
-import { productUSDM, priceMajor, productUnitPriceWeiStr } from "@/lib/pricing"
+import { productUSDM, priceMajor, productUnitPriceWei, productUnitPriceWeiStr } from "@/lib/pricing"
 import { isPaidOrderStatus, parseWei } from "@/lib/metrics/seller"
 import { reviewDeliveryStructure, ROAD_TYPES } from "@/lib/address/structure"
 import { hasCatalogPrice, formatCatalogPrice } from "@/lib/catalog-price"
+import {
+  computeCreatePayloadFingerprint,
+  normalizeIdempotencyKey,
+  normalizeProductSku,
+  normalizeProductVariant,
+} from "@/domain/value-objects/product-write-identity"
+import { executeProtectedProductCreate } from "@/application/catalog/product-write-guard"
+import { auditProductPublicationCompleteness } from "@/application/catalog/publication-completeness-audit"
+import {
+  foldSpanishSearchText,
+  detectExactCatalogIdentifier,
+  escapePostgrestLikeValue,
+  buildAccentFallbackLikePattern,
+  type CatalogSearchScope,
+} from "@/domain/value-objects/catalog-search"
+import {
+  buildMultiMerchantCategoryTags,
+  matchesMarketplaceCategoryRow,
+  type MarketplaceCategorySourceRow,
+  type MarketplaceCategoryTag,
+} from "@/domain/value-objects/marketplace-taxonomy"
+import {
+  buildMerchantActivationPipeline,
+  LANARK_TRANSPARENT_ECONOMICS,
+} from "@/domain/value-objects/merchant-activation-agent"
 
 // ============================================================================
 // BigInt & Stream Serialization Sanitizer
@@ -75,6 +100,10 @@ export const CatalogItemSchema = z.object({
 export const GetStorePerformanceInputSchema = z.object({
   storeId: z.string().uuid().optional(),
   timeRange: z.enum(["24h", "7d", "30d", "all"]).default("7d"),
+})
+
+export const InspectMerchantActivationStatusInputSchema = z.object({
+  storeId: z.string().uuid().optional(),
 })
 
 export interface OrderForPerformance {
@@ -352,6 +381,8 @@ interface ProductDbRow {
   rating: number | null
   discount_percentage: number | null
   tags: string[] | null
+  sku?: string | null
+  created_at?: string | null
   price_USDM?: number | string | null
   price_cusd?: number | string | null
   shopkeeper_id?: string | null
@@ -359,6 +390,8 @@ interface ProductDbRow {
   store_name?: string | null
   store_slug?: string | null
   store_id?: string | null
+  store_rubro?: string | null
+  store_category?: string | null
 }
 
 const SEARCH_STOP_WORDS = new Set([
@@ -447,15 +480,22 @@ const SEARCH_STOP_WORDS = new Set([
   "catálogo",
 ])
 
-function normalizeSearchText(raw: string): string {
-  return raw
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
+function isMissingCatalogSearchColumnError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  return Boolean(error && (error.code === "42703" || error.code === "PGRST204"))
 }
 
-function escapePostgrestLike(token: string): string {
-  return token.replace(/[,()*%\\]/g, "")
+function isSuccessfulProductCreateResult(
+  value: unknown,
+): value is { ok: true; product: unknown } {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "ok" in value &&
+    (value as { ok?: unknown }).ok === true &&
+    "product" in value
+  )
 }
 
 function extractSearchTokens(rawQuery?: string | null): string[] {
@@ -470,7 +510,7 @@ function extractSearchTokens(rawQuery?: string | null): string[] {
   for (const part of parts) {
     if (!part) continue
     const rawLower = part.toLowerCase()
-    const normalized = normalizeSearchText(part)
+    const normalized = foldSpanishSearchText(part)
     if (!normalized || normalized.length < 2) continue
     if (SEARCH_STOP_WORDS.has(rawLower) || SEARCH_STOP_WORDS.has(normalized)) continue
     if (!seen.has(normalized)) {
@@ -488,12 +528,13 @@ function extractSearchToken(rawQuery?: string | null): string {
 function scoreCatalogMatch(row: ProductDbRow, tokens: string[]): number {
   if (tokens.length === 0) return 1
 
-  const title = normalizeSearchText(row.title ?? "")
-  const brand = normalizeSearchText(row.brand ?? "")
-  const category = normalizeSearchText(row.category ?? "")
-  const store = normalizeSearchText(row.store_name ?? "")
-  const description = normalizeSearchText(row.description ?? "")
-  const tags = normalizeSearchText((row.tags ?? []).join(" "))
+  const title = foldSpanishSearchText(row.title ?? "")
+  const brand = foldSpanishSearchText(row.brand ?? "")
+  const category = foldSpanishSearchText(row.category ?? "")
+  const store = foldSpanishSearchText(row.store_name ?? "")
+  const description = foldSpanishSearchText(row.description ?? "")
+  const tags = foldSpanishSearchText((row.tags ?? []).join(" "))
+  const sku = foldSpanishSearchText(row.sku ?? "")
 
   const titleWords = title.split(/[^a-z0-9]+/).filter(Boolean)
   const descWords = description.split(/[^a-z0-9]+/).filter(Boolean)
@@ -513,6 +554,11 @@ function scoreCatalogMatch(row: ProductDbRow, tokens: string[]): number {
 
   for (const token of tokens) {
     let tokenScore = 0
+    if (sku.length > 0 && (sku === token || (token.length >= 3 && sku.includes(token)))) {
+      tokenScore += sku === token ? 20 : 12
+      matchedInPrimaryField += 1
+    }
+
     const titleHit = matchesWordOrPrefix(titleWords, title, token)
     if (titleHit === "word") {
       tokenScore += 14
@@ -549,12 +595,227 @@ function scoreCatalogMatch(row: ProductDbRow, tokens: string[]): number {
   return totalScore
 }
 
+const AGENT_TAXONOMY_PAGE_SIZE = 1000
+
+type AgentTaxonomyStoreRow = {
+  id?: string | null
+  owner_id?: string | null
+  slug?: string | null
+  business_rubro?: string | null
+  business_category?: string | null
+}
+
+type AgentTaxonomyContext = {
+  catalogRows: ProductDbRow[]
+  tags: MarketplaceCategoryTag[]
+  storeById: ReadonlyMap<string, AgentTaxonomyStoreRow>
+  storeByOwnerId: ReadonlyMap<string, AgentTaxonomyStoreRow>
+  storeBySlug: ReadonlyMap<string, AgentTaxonomyStoreRow>
+  error: { code?: string | null; message?: string | null } | null
+}
+
+/** Complete deterministic public_catalog read for taxonomy/category tools.
+ * Never reads the raw products table. */
+async function readAllAgentPublicCatalogRows(
+  supabase: SupabaseClient,
+): Promise<{
+  data: ProductDbRow[] | null
+  error: { code?: string | null; message?: string | null } | null
+}> {
+  const rows: ProductDbRow[] = []
+  let offset = 0
+  let lastId: string | null = null
+
+  while (true) {
+    let query = supabase
+      .from("public_catalog")
+      .select("*")
+      .order("id", { ascending: true })
+
+    const supportsRange =
+      typeof (query as unknown as { range?: unknown }).range === "function"
+
+    let result: {
+      data: ProductDbRow[] | null
+      error: { code?: string | null; message?: string | null } | null
+    }
+
+    if (supportsRange) {
+      result = await query.range(
+        offset,
+        offset + AGENT_TAXONOMY_PAGE_SIZE - 1,
+      )
+    } else {
+      let pagedQuery = query
+      if (lastId !== null) {
+        pagedQuery = pagedQuery.gt("id", lastId)
+      }
+      result = await pagedQuery.limit(AGENT_TAXONOMY_PAGE_SIZE)
+    }
+
+    if (result.error) {
+      return { data: null, error: result.error }
+    }
+
+    const batch = (result.data ?? []) as ProductDbRow[]
+    rows.push(...batch)
+
+    if (batch.length < AGENT_TAXONOMY_PAGE_SIZE) {
+      break
+    }
+
+    if (supportsRange) {
+      offset += batch.length
+      continue
+    }
+
+    const nextLastId = batch[batch.length - 1]?.id
+    if (typeof nextLastId !== "string" || nextLastId === lastId) {
+      break
+    }
+    lastId = nextLastId
+  }
+
+  return { data: rows, error: null }
+}
+
+async function readAgentTaxonomyStores(
+  supabase: SupabaseClient,
+): Promise<AgentTaxonomyStoreRow[]> {
+  const primary = await supabase
+    .from("stores")
+    .select("id, owner_id, slug, business_rubro, business_category")
+
+  if (primary.error && isMissingCatalogSearchColumnError(primary.error)) {
+    const fallback = await supabase
+      .from("stores")
+      .select("id, owner_id, slug")
+    return (fallback.data ?? []) as AgentTaxonomyStoreRow[]
+  }
+
+  return (primary.data ?? []) as AgentTaxonomyStoreRow[]
+}
+
+function enrichAgentTaxonomyRow(
+  row: ProductDbRow,
+  storeById: ReadonlyMap<string, AgentTaxonomyStoreRow>,
+  storeByOwnerId: ReadonlyMap<string, AgentTaxonomyStoreRow>,
+  storeBySlug: ReadonlyMap<string, AgentTaxonomyStoreRow>,
+): MarketplaceCategorySourceRow {
+  const matchedStore =
+    (row.store_id ? storeById.get(row.store_id) : undefined) ??
+    (row.store_slug ? storeBySlug.get(row.store_slug) : undefined) ??
+    (row.shopkeeper_id ? storeByOwnerId.get(row.shopkeeper_id) : undefined)
+
+  return {
+    category: row.category,
+    store_id: row.store_id ?? matchedStore?.id ?? null,
+    shopkeeper_id: row.shopkeeper_id ?? matchedStore?.owner_id ?? null,
+    store_slug: row.store_slug ?? matchedStore?.slug ?? null,
+    store_rubro:
+      matchedStore?.business_rubro?.trim() || row.store_rubro?.trim() || null,
+    store_category:
+      matchedStore?.business_category?.trim() || row.store_category?.trim() || null,
+  }
+}
+
+async function readAgentTaxonomyContext(
+  supabase: SupabaseClient,
+): Promise<AgentTaxonomyContext> {
+  const catalogResult = await readAllAgentPublicCatalogRows(supabase)
+  if (catalogResult.error || !catalogResult.data) {
+    return {
+      catalogRows: [],
+      tags: [],
+      storeById: new Map(),
+      storeByOwnerId: new Map(),
+      storeBySlug: new Map(),
+      error: catalogResult.error ?? {
+        code: "catalog_read_failed",
+        message: "No pudimos consultar el catálogo.",
+      },
+    }
+  }
+
+  const catalogRows = catalogResult.data
+  const stores = await readAgentTaxonomyStores(supabase)
+  const storeById = new Map(
+    stores
+      .filter((store): store is AgentTaxonomyStoreRow & { id: string } =>
+        Boolean(store.id),
+      )
+      .map((store) => [store.id, store]),
+  )
+  const storeByOwnerId = new Map(
+    stores
+      .filter((store): store is AgentTaxonomyStoreRow & { owner_id: string } =>
+        Boolean(store.owner_id),
+      )
+      .map((store) => [store.owner_id, store]),
+  )
+  const storeBySlug = new Map(
+    stores
+      .filter((store): store is AgentTaxonomyStoreRow & { slug: string } =>
+        Boolean(store.slug),
+      )
+      .map((store) => [store.slug, store]),
+  )
+
+  const sourceRows = catalogRows.map((row) =>
+    enrichAgentTaxonomyRow(row, storeById, storeByOwnerId, storeBySlug),
+  )
+
+  return {
+    catalogRows,
+    tags: buildMultiMerchantCategoryTags(sourceRows, {
+      maxTags: Number.POSITIVE_INFINITY,
+      maxPerSingleStore: Number.POSITIVE_INFINITY,
+    }),
+    storeById,
+    storeByOwnerId,
+    storeBySlug,
+    error: null,
+  }
+}
+
+function compareAgentRowsForDisplay(a: ProductDbRow, b: ProductDbRow): number {
+  const aRating = typeof a.rating === "number" ? a.rating : null
+  const bRating = typeof b.rating === "number" ? b.rating : null
+  if (aRating === null && bRating !== null) return 1
+  if (aRating !== null && bRating === null) return -1
+  if (aRating !== null && bRating !== null && aRating !== bRating) {
+    return bRating - aRating
+  }
+
+  const aCreated = a.created_at ?? ""
+  const bCreated = b.created_at ?? ""
+  if (aCreated !== bCreated) {
+    return aCreated < bCreated ? 1 : -1
+  }
+
+  return String(a.id).localeCompare(String(b.id))
+}
+
+function rankAgentRowsByTokens(
+  rows: ProductDbRow[],
+  tokens: string[],
+): ProductDbRow[] {
+  return rows
+    .map((row) => ({ row, score: scoreCatalogMatch(row, tokens) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      return compareAgentRowsForDisplay(a.row, b.row)
+    })
+    .map((entry) => entry.row)
+}
+
 function mapProductRow(p: ProductDbRow) {
   const rawPriceUSDM = p.price_USDM ?? p.price_cusd ?? null
   return {
     id: p.id,
     title: p.title,
-    description: p.description,
+    description: p.description ?? null,
     currency: p.currency,
     price: priceMajor(p.price_cents),
     priceUSDM: Number(productUSDM(p.price_cents, p.currency, rawPriceUSDM).toFixed(2)),
@@ -576,6 +837,7 @@ function mapProductRow(p: ProductDbRow) {
     rating: p.rating ?? null,
     discount_percentage: p.discount_percentage ?? null,
     tags: p.tags ?? null,
+    sku: p.sku ?? null,
   }
 }
 
@@ -706,6 +968,7 @@ export function buildTools(deps: AgentDeps) {
   let cartWriteFailed = false
   let pendingCartWrites = 0
   const cartResults = new Map<string, Promise<Awaited<ReturnType<typeof addProductToAgentCart>>>>()
+  const turnProductCreates = new Map<string, Promise<unknown>>()
 
   function safeMessage(raw?: string | null): string {
     const m = (raw ?? "").toLowerCase()
@@ -726,126 +989,613 @@ export function buildTools(deps: AgentDeps) {
   return {
     searchProducts: tool({
       description:
-        "Search active marketplace listings. Supports free text, price ceiling (in the listing's native currency), category, and brand filters. Returns the highest-rated matches first.",
+        "Search active marketplace listings. Supports accent-insensitive Spanish search, exact UUID or SKU lookup, price ceiling (in the listing's native currency), category, brand filters, and pagination (limit, offset). Returns the highest-rated matches first. When hasMore is true, tell the user 'mostrando X de Y' (showing returned of totalMatches).",
       inputSchema: z.object({
         query: z.string().nullable(),
         maxPrice: z.number().nullable().describe("Max price in the listing's native currency."),
         category: z.string().nullable(),
         brand: z.string().nullable(),
         limit: z.number().int().min(1).max(20).default(8),
+        offset: z.number().int().min(0).optional().describe("0-based pagination offset."),
       }),
-      execute: async ({ query, maxPrice, category, brand, limit }) => {
+      execute: async ({ query, maxPrice, category, brand, limit, offset }) => {
+        const scope: CatalogSearchScope = "purchasable"
+        const safeOffset =
+          typeof offset === "number" && Number.isInteger(offset) && offset >= 0 ? offset : 0
+
         await log({
           step: "decide",
           kind: "search_products",
-          payload: { hasQuery: Boolean(query), limit },
+          payload: { hasQuery: Boolean(query), limit, offset: safeOffset },
         })
 
-        const tokens = extractSearchTokens(query)
         const cleanedCategory = category ? extractSearchToken(category) : ""
         const cleanedBrand = brand ? extractSearchToken(brand) : ""
-        const hasSpecificQueryText = typeof query === "string" && query.trim().length > 0
 
-        if (hasSpecificQueryText && tokens.length === 0 && !cleanedCategory && !cleanedBrand && maxPrice === null) {
+        const buildCatalogReadFailure = () =>
+          sanitizeToolOutput({
+            ok: false,
+            error: "catalog_read_failed",
+            message: "No pudimos consultar el catálogo.",
+            items: [],
+            returned: 0,
+            totalMatches: 0,
+            hasMore: false,
+            offset: safeOffset,
+            limit,
+            scope,
+          })
+
+        const filterFallbackCategoryBrand = (rows: ProductDbRow[]): ProductDbRow[] =>
+          rows.filter((row) => {
+            if (cleanedCategory.length > 0 && !foldSpanishSearchText(row.category ?? "").includes(cleanedCategory)) {
+              return false
+            }
+            if (cleanedBrand.length > 0 && !foldSpanishSearchText(row.brand ?? "").includes(cleanedBrand)) {
+              return false
+            }
+            return true
+          })
+
+        // Taxonomy-aware category path: explicit product categories + category:null
+        // store-rubro fallback use the exact same resolver as marketplace facets
+        // and listCategories. Reads only public_catalog and stores, never products.
+        if (cleanedCategory.length > 0) {
+          const context = await readAgentTaxonomyContext(deps.supabase)
+          if (context.error) {
+            await log({
+              step: "execute",
+              kind: "search_products",
+              payload: { hasQuery: Boolean(query), category: true, limit, offset: safeOffset },
+              receipt: { count: 0, totalMatches: 0 },
+              status: "failed",
+              message: "catalog_read_failed",
+            })
+            return buildCatalogReadFailure()
+          }
+
+          const categoryRows = context.catalogRows.filter((row) => {
+            if (Number(row.stock ?? 0) <= 0) return false
+            if (
+              typeof maxPrice === "number" &&
+              Number(row.price_cents) > Math.round(maxPrice * 100)
+            ) {
+              return false
+            }
+            if (
+              cleanedBrand.length > 0 &&
+              !foldSpanishSearchText(row.brand ?? "").includes(cleanedBrand)
+            ) {
+              return false
+            }
+            return matchesMarketplaceCategoryRow(
+              enrichAgentTaxonomyRow(
+                row,
+                context.storeById,
+                context.storeByOwnerId,
+                context.storeBySlug,
+              ),
+              category ?? "",
+            )
+          })
+
+          const categoryExactId = detectExactCatalogIdentifier(query)
+          let matchedRows: ProductDbRow[] = categoryRows
+          let matchMode: "exact_uuid" | "exact_sku" | undefined
+          let usedTokenSearch = false
+
+          if (categoryExactId?.kind === "uuid") {
+            matchMode = "exact_uuid"
+            matchedRows = categoryRows.filter(
+              (row) => String(row.id).toLowerCase() === categoryExactId.value,
+            )
+          } else if (categoryExactId?.kind === "sku") {
+            const exactSku = categoryExactId.value.toLowerCase()
+            const exactSkuRows = categoryRows.filter(
+              (row) => (row.sku ?? "").trim().toLowerCase() === exactSku,
+            )
+            if (exactSkuRows.length > 0) {
+              matchMode = "exact_sku"
+              matchedRows = exactSkuRows
+            } else {
+              const tokens = extractSearchTokens(query)
+              usedTokenSearch = tokens.length > 0
+              matchedRows =
+                tokens.length > 0
+                  ? rankAgentRowsByTokens(categoryRows, tokens)
+                  : categoryRows
+            }
+          } else if (typeof query === "string" && query.trim().length > 0) {
+            const tokens = extractSearchTokens(query)
+            usedTokenSearch = tokens.length > 0
+            matchedRows =
+              tokens.length > 0
+                ? rankAgentRowsByTokens(categoryRows, tokens)
+                : categoryRows
+          }
+
+          if (!usedTokenSearch) {
+            matchedRows = [...matchedRows].sort(compareAgentRowsForDisplay)
+          }
+
+          const totalMatches = matchedRows.length
+          const pagedRows = matchedRows.slice(safeOffset, safeOffset + limit)
+          const items = pagedRows.map(mapProductRow)
+          const returned = items.length
+          const hasMore = safeOffset + returned < totalMatches
+          const noMatch =
+            totalMatches === 0 &&
+            (matchMode === "exact_uuid" || usedTokenSearch)
+
           await log({
             step: "execute",
             kind: "search_products",
-            payload: { hasQuery: true, vagueQuery: true, limit },
-            receipt: { count: 0 },
+            payload: {
+              hasQuery: Boolean(query),
+              category: true,
+              matchMode: matchMode ?? "taxonomy_category",
+              limit,
+              offset: safeOffset,
+            },
+            receipt: { count: returned, totalMatches },
+            status: "ok",
+            message: null,
+          })
+
+          return sanitizeToolOutput({
+            ok: true,
+            items,
+            returned,
+            totalMatches,
+            hasMore,
+            offset: safeOffset,
+            limit,
+            scope,
+            ...(matchMode ? { matchMode } : {}),
+            ...(hasMore
+              ? {
+                  paginationSummary: `Mostrando ${returned} de ${totalMatches} resultados disponibles (${scope}).`,
+                }
+              : {}),
+            ...(noMatch
+              ? {
+                  noMatch: true,
+                  searchedQuery: query?.trim() ?? "",
+                  message:
+                    "No se encontraron productos publicados que coincidan con esa búsqueda. No sustituyas por artículos de otra categoría ni llames a searchProducts con query:null como reemplazo.",
+                }
+              : {}),
+          })
+        }
+
+        // Step 1 — Exact identifier detection BEFORE free-text normalization
+        const exactId = detectExactCatalogIdentifier(query)
+        if (exactId?.kind === "uuid") {
+          const runUuidQuery = (useNormalizedColumns: boolean) => {
+            let q = deps.supabase
+              .from("public_catalog")
+              .select("*", { count: "exact" })
+              .gt("stock", 0)
+              .eq("id", exactId.value)
+            if (typeof maxPrice === "number") {
+              q = q.lte("price_cents", Math.round(maxPrice * 100))
+            }
+            if (cleanedCategory.length > 0) {
+              if (useNormalizedColumns) {
+                const safeCategory = escapePostgrestLikeValue(cleanedCategory)
+                if (safeCategory.length > 0) {
+                  q = q.ilike("category_normalized", `%${safeCategory}%`)
+                }
+              } else {
+                const pattern = buildAccentFallbackLikePattern(cleanedCategory)
+                if (pattern.length > 0) {
+                  q = q.ilike("category", `%${pattern}%`)
+                }
+              }
+            }
+            if (cleanedBrand.length > 0) {
+              if (useNormalizedColumns) {
+                const safeBrand = escapePostgrestLikeValue(cleanedBrand)
+                if (safeBrand.length > 0) {
+                  q = q.ilike("brand_normalized", `%${safeBrand}%`)
+                }
+              } else {
+                const pattern = buildAccentFallbackLikePattern(cleanedBrand)
+                if (pattern.length > 0) {
+                  q = q.ilike("brand", `%${pattern}%`)
+                }
+              }
+            }
+            return q.limit(limit)
+          }
+
+          let usedNormalizedColumns = true
+          let { data: uuidData, error: uuidError, count: uuidCount } = await runUuidQuery(true)
+          if (
+            uuidError &&
+            (cleanedCategory.length > 0 || cleanedBrand.length > 0) &&
+            isMissingCatalogSearchColumnError(uuidError)
+          ) {
+            usedNormalizedColumns = false
+            const fallback = await runUuidQuery(false)
+            uuidData = fallback.data
+            uuidError = fallback.error
+            uuidCount = fallback.count
+          }
+
+          if (uuidError) {
+            await log({
+              step: "execute",
+              kind: "search_products",
+              payload: { hasQuery: true, matchMode: "exact_uuid", limit, offset: safeOffset },
+              receipt: { count: 0, totalMatches: 0 },
+              status: "failed",
+              message: "catalog_read_failed",
+            })
+            return buildCatalogReadFailure()
+          }
+
+          const uuidRows = (uuidData ?? []) as ProductDbRow[]
+          const filteredUuidRows = usedNormalizedColumns
+            ? uuidRows
+            : filterFallbackCategoryBrand(uuidRows)
+          const pagedUuidRows = filteredUuidRows.slice(safeOffset, safeOffset + limit)
+          const items = pagedUuidRows.map(mapProductRow)
+          const totalMatches =
+            usedNormalizedColumns && typeof uuidCount === "number"
+              ? uuidCount
+              : filteredUuidRows.length
+          const hasMore = safeOffset + items.length < totalMatches
+
+          await log({
+            step: "execute",
+            kind: "search_products",
+            payload: { hasQuery: true, matchMode: "exact_uuid", limit, offset: safeOffset },
+            receipt: { count: items.length, totalMatches },
+            status: "ok",
+            message: null,
+          })
+
+          return sanitizeToolOutput({
+            ok: true,
+            items,
+            returned: items.length,
+            totalMatches,
+            hasMore,
+            offset: safeOffset,
+            limit,
+            scope,
+            matchMode: "exact_uuid" as const,
+            ...(items.length === 0 && totalMatches === 0
+              ? {
+                  noMatch: true,
+                  searchedQuery: query?.trim() ?? exactId.value,
+                  message:
+                    "No se encontraron productos publicados que coincidan con ese identificador. No sustituyas por artículos de otra categoría ni llames a searchProducts con query:null como reemplazo.",
+                }
+              : {}),
+          })
+        }
+
+        if (exactId?.kind === "sku") {
+          const escapedSku = escapePostgrestLikeValue(exactId.value)
+          if (escapedSku.length > 0) {
+            let skuQuery = deps.supabase
+              .from("public_catalog")
+              .select("*", { count: "exact" })
+              .gt("stock", 0)
+              .ilike("sku", escapedSku)
+            if (typeof maxPrice === "number") {
+              skuQuery = skuQuery.lte("price_cents", Math.round(maxPrice * 100))
+            }
+            skuQuery = skuQuery
+              .order("rating", { ascending: false, nullsFirst: false })
+              .order("created_at", { ascending: false })
+              .order("id", { ascending: true })
+              .limit(Math.max(safeOffset + limit, 20))
+
+            const { data: skuData, error: skuError, count: skuCount } = await skuQuery
+            if (skuError && !isMissingCatalogSearchColumnError(skuError)) {
+              await log({
+                step: "execute",
+                kind: "search_products",
+                payload: { hasQuery: true, matchMode: "exact_sku", limit, offset: safeOffset },
+                receipt: { count: 0, totalMatches: 0 },
+                status: "failed",
+                message: "catalog_read_failed",
+              })
+              return buildCatalogReadFailure()
+            }
+
+            if (!skuError) {
+              const skuRows = (skuData ?? []) as ProductDbRow[]
+              const hasCategoryOrBrand = cleanedCategory.length > 0 || cleanedBrand.length > 0
+              const filteredSkuRows = hasCategoryOrBrand
+                ? filterFallbackCategoryBrand(skuRows)
+                : skuRows
+              if (filteredSkuRows.length > 0) {
+                const pagedSkuRows = filteredSkuRows.slice(safeOffset, safeOffset + limit)
+                const items = pagedSkuRows.map(mapProductRow)
+                const returned = items.length
+                const totalMatches =
+                  !hasCategoryOrBrand && typeof skuCount === "number"
+                    ? skuCount
+                    : filteredSkuRows.length
+                const hasMore = safeOffset + returned < totalMatches
+
+                await log({
+                  step: "execute",
+                  kind: "search_products",
+                  payload: { hasQuery: true, matchMode: "exact_sku", limit, offset: safeOffset },
+                  receipt: { count: returned, totalMatches },
+                  status: "ok",
+                  message: null,
+                })
+
+                return sanitizeToolOutput({
+                  ok: true,
+                  items,
+                  returned,
+                  totalMatches,
+                  hasMore,
+                  offset: safeOffset,
+                  limit,
+                  scope,
+                  matchMode: "exact_sku" as const,
+                  ...(hasMore
+                    ? {
+                        paginationSummary: `Mostrando ${returned} de ${totalMatches} resultados disponibles (${scope}).`,
+                      }
+                    : {}),
+                })
+              }
+            }
+            // Fall through seamlessly to Step 2 free-text search when SKU has 0 rows or column is missing.
+          }
+        }
+
+        // Step 2 — Vague query check (preserve existing anti-vague guard)
+        const tokens = extractSearchTokens(query)
+        const hasSpecificQueryText = typeof query === "string" && query.trim().length > 0
+
+        if (hasSpecificQueryText && tokens.length === 0 && !cleanedCategory && !cleanedBrand && maxPrice === null) {
+          if (exactId !== null) {
+            await log({
+              step: "execute",
+              kind: "search_products",
+              payload: { hasQuery: true, tokenCount: 0, limit, offset: safeOffset },
+              receipt: { count: 0, totalMatches: 0 },
+              status: "ok",
+              message: null,
+            })
+            return sanitizeToolOutput({
+              ok: true,
+              items: [],
+              returned: 0,
+              totalMatches: 0,
+              hasMore: false,
+              offset: safeOffset,
+              limit,
+              scope,
+              noMatch: true,
+              searchedQuery: query?.trim() ?? exactId.value,
+              message:
+                "No se encontraron productos publicados que coincidan con esa búsqueda. No sustituyas por artículos de otra categoría ni llames a searchProducts con query:null como reemplazo.",
+            })
+          }
+          await log({
+            step: "execute",
+            kind: "search_products",
+            payload: { hasQuery: true, vagueQuery: true, limit, offset: safeOffset },
+            receipt: { count: 0, totalMatches: 0 },
             status: "ok",
             message: null,
           })
           return sanitizeToolOutput({
             ok: true,
             items: [],
+            returned: 0,
+            totalMatches: 0,
+            hasMore: false,
+            offset: safeOffset,
+            limit,
+            scope,
             vagueQuery: true,
             message:
               "El mensaje no nombra un producto o categoría específica. Pregunta qué artículo busca o llama a listCategories para mostrar categorías disponibles sin agregar nada al carrito.",
           })
         }
 
-        const candidateLimit = tokens.length > 0 ? Math.min(Math.max(limit * 4, 24), 48) : limit
-        let q = deps.supabase
-          .from("public_catalog")
-          .select("*")
-          .gt("stock", 0)
-          .order("rating", { ascending: false, nullsFirst: false })
-          .limit(candidateLimit)
+        // Step 3 — Accent-insensitive search with truthful pre-pagination totalMatches and stable pagination
+        const runSearchQuery = (useSearchTextColumns: boolean) => {
+          const fetchLimit =
+            tokens.length === 0 && useSearchTextColumns
+              ? Math.max(safeOffset + limit, 50)
+              : Math.max(safeOffset + limit, 200)
+
+          let q = deps.supabase
+            .from("public_catalog")
+            .select("*", { count: "exact" })
+            .gt("stock", 0)
+
+          if (typeof maxPrice === "number") {
+            q = q.lte("price_cents", Math.round(maxPrice * 100))
+          }
+
+          if (tokens.length > 0) {
+            const safeTokens = tokens
+              .slice(0, 5)
+              .map((tok) => escapePostgrestLikeValue(tok))
+              .filter(Boolean)
+            if (safeTokens.length > 0) {
+              const clauses = useSearchTextColumns
+                ? safeTokens.flatMap((tok) => [
+                    `search_text.ilike.%${tok}%`,
+                    `title.ilike.%${tok}%`,
+                    `description.ilike.%${tok}%`,
+                    `category.ilike.%${tok}%`,
+                    `brand.ilike.%${tok}%`,
+                    `store_name.ilike.%${tok}%`,
+                  ])
+                : safeTokens.flatMap((tok) => {
+                    const pattern = buildAccentFallbackLikePattern(tok)
+                    if (!pattern) return []
+                    return [
+                      `title.ilike.%${pattern}%`,
+                      `description.ilike.%${pattern}%`,
+                      `category.ilike.%${pattern}%`,
+                      `brand.ilike.%${pattern}%`,
+                      `store_name.ilike.%${pattern}%`,
+                    ]
+                  })
+              if (clauses.length > 0) {
+                q = q.or(clauses.join(","))
+              }
+            }
+          }
+
+          if (cleanedCategory.length > 0) {
+            if (useSearchTextColumns) {
+              const safeCategory = escapePostgrestLikeValue(cleanedCategory)
+              if (safeCategory.length > 0) {
+                q = q.ilike("category_normalized", `%${safeCategory}%`)
+              }
+            } else {
+              const pattern = buildAccentFallbackLikePattern(cleanedCategory)
+              if (pattern.length > 0) {
+                q = q.ilike("category", `%${pattern}%`)
+              }
+            }
+          }
+
+          if (cleanedBrand.length > 0) {
+            if (useSearchTextColumns) {
+              const safeBrand = escapePostgrestLikeValue(cleanedBrand)
+              if (safeBrand.length > 0) {
+                q = q.ilike("brand_normalized", `%${safeBrand}%`)
+              }
+            } else {
+              const pattern = buildAccentFallbackLikePattern(cleanedBrand)
+              if (pattern.length > 0) {
+                q = q.ilike("brand", `%${pattern}%`)
+              }
+            }
+          }
+
+          return q
+            .order("rating", { ascending: false, nullsFirst: false })
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .limit(fetchLimit)
+        }
+
+        let usedSearchText = true
+        let { data, error, count } = await runSearchQuery(true)
+        if (error && isMissingCatalogSearchColumnError(error)) {
+          usedSearchText = false
+          const fallback = await runSearchQuery(false)
+          data = fallback.data
+          error = fallback.error
+          count = fallback.count
+        }
+
+        if (error) {
+          await log({
+            step: "execute",
+            kind: "search_products",
+            payload: { hasQuery: Boolean(query), tokenCount: tokens.length, limit, offset: safeOffset },
+            receipt: { count: 0, totalMatches: 0 },
+            status: "failed",
+            message: "catalog_read_failed",
+          })
+          return buildCatalogReadFailure()
+        }
+
+        const rawRows = (data ?? []) as ProductDbRow[]
+        const filteredRows = usedSearchText ? rawRows : filterFallbackCategoryBrand(rawRows)
+
+        let pagedRows: ProductDbRow[]
+        let totalMatches: number
 
         if (tokens.length > 0) {
-          const clauses = tokens
-            .slice(0, 5)
-            .map(escapePostgrestLike)
-            .filter(Boolean)
-            .flatMap((tok) => [
-              `title.ilike.%${tok}%`,
-              `description.ilike.%${tok}%`,
-              `category.ilike.%${tok}%`,
-              `brand.ilike.%${tok}%`,
-              `store_name.ilike.%${tok}%`,
-            ])
-          if (clauses.length > 0) {
-            q = q.or(clauses.join(","))
-          }
-        }
-        if (typeof maxPrice === "number") {
-          q = q.lte("price_cents", Math.round(maxPrice * 100))
-        }
-        if (cleanedCategory.length > 0) {
-          q = q.ilike("category", `%${cleanedCategory}%`)
-        }
-        if (cleanedBrand.length > 0) {
-          q = q.ilike("brand", `%${cleanedBrand}%`)
+          const rankedAll = filteredRows
+            .map((row) => ({ row, score: scoreCatalogMatch(row, tokens) }))
+            .filter((entry) => entry.score > 0)
+            .sort((a, b) => {
+              if (b.score !== a.score) return b.score - a.score
+              const ratingDiff = (b.row.rating ?? -1) - (a.row.rating ?? -1)
+              if (ratingDiff !== 0) return ratingDiff
+              return String(b.row.created_at ?? "").localeCompare(String(a.row.created_at ?? ""))
+            })
+            .map((entry) => entry.row)
+
+          totalMatches =
+            usedSearchText && tokens.length === 1 && typeof count === "number" && rawRows.length < count
+              ? count
+              : rankedAll.length
+          pagedRows = rankedAll.slice(safeOffset, safeOffset + limit)
+        } else {
+          totalMatches = usedSearchText && typeof count === "number" ? count : filteredRows.length
+          pagedRows = filteredRows.slice(safeOffset, safeOffset + limit)
         }
 
-        const { data, error } = await q
-        const rawRows = (data ?? []) as ProductDbRow[]
-        const rankedRows =
-          tokens.length > 0
-            ? rawRows
-                .map((row) => ({ row, score: scoreCatalogMatch(row, tokens) }))
-                .filter((entry) => entry.score > 0)
-                .sort((a, b) => b.score - a.score)
-                .slice(0, limit)
-                .map((entry) => entry.row)
-            : rawRows.slice(0, limit)
+        const items = pagedRows.map(mapProductRow)
+        const returned = items.length
+        const hasMore = safeOffset + returned < totalMatches
 
         await log({
           step: "execute",
           kind: "search_products",
-          payload: { hasQuery: Boolean(query), tokenCount: tokens.length, limit },
-          receipt: { count: rankedRows.length },
-          status: error ? "failed" : "ok",
-          message: error ? "catalog_read_failed" : null,
+          payload: { hasQuery: Boolean(query), tokenCount: tokens.length, limit, offset: safeOffset },
+          receipt: { count: returned, totalMatches },
+          status: "ok",
+          message: null,
         })
-        if (error) return sanitizeToolOutput({ ok: false, error: "catalog_read_failed", message: "No pudimos consultar el catálogo.", items: [] })
-        const items = rankedRows.map(mapProductRow)
-        if (tokens.length > 0 && items.length === 0) {
+
+        if (tokens.length > 0 && items.length === 0 && totalMatches === 0) {
           return sanitizeToolOutput({
             ok: true,
             items: [],
+            returned: 0,
+            totalMatches: 0,
+            hasMore: false,
+            offset: safeOffset,
+            limit,
+            scope,
             noMatch: true,
             searchedQuery: query?.trim() ?? tokens.join(" "),
             message:
               "No se encontraron productos publicados que coincidan con esa búsqueda. No sustituyas por artículos de otra categoría ni llames a searchProducts con query:null como reemplazo.",
           })
         }
-        return sanitizeToolOutput({ ok: true, items })
+
+        return sanitizeToolOutput({
+          ok: true,
+          items,
+          returned,
+          totalMatches,
+          hasMore,
+          offset: safeOffset,
+          limit,
+          scope,
+          ...(hasMore
+            ? {
+                paginationSummary: `Mostrando ${returned} de ${totalMatches} resultados disponibles (${scope}).`,
+              }
+            : {}),
+        })
       },
     }),
 
     listCategories: tool({
       description:
-        "List the distinct product categories currently in the catalog, ordered by listing count.",
+        "List canonical marketplace categories from public_catalog and ally store rubros, using the same multi-merchant taxonomy as discovery.",
       inputSchema: z.object({
         limit: z.number().int().min(1).max(50).default(20),
       }),
       execute: async ({ limit }) => {
-        const { data, error } = await deps.supabase
-          .from("products")
-          .select("category")
-          .eq("active", true)
-          .not("category", "is", null)
+        const context = await readAgentTaxonomyContext(deps.supabase)
+        const error = context.error
         await log({
           step: "execute",
           kind: "list_categories",
@@ -853,17 +1603,16 @@ export function buildTools(deps: AgentDeps) {
           status: error ? "failed" : "ok",
           message: error?.message,
         })
-        if (error) return sanitizeToolOutput({ error: safeMessage(error.message), items: [] })
-        const counts = new Map<string, number>()
-        for (const row of (data ?? []) as Array<{ category: string | null }>) {
-          const c = row.category
-          if (!c) continue
-          counts.set(c, (counts.get(c) ?? 0) + 1)
+        if (error) {
+          return sanitizeToolOutput({
+            error: safeMessage(error.message),
+            items: [],
+          })
         }
-        const items = Array.from(counts.entries())
-          .map(([name, count]) => ({ name, count }))
-          .sort((a, b) => b.count - a.count)
+
+        const items = context.tags
           .slice(0, limit)
+          .map((tag) => ({ name: tag.name, count: tag.count }))
         return sanitizeToolOutput({ items })
       },
     }),
@@ -876,22 +1625,21 @@ export function buildTools(deps: AgentDeps) {
         limit: z.number().int().min(1).max(50).default(20),
       }),
       execute: async ({ activeOnly, limit }) => {
-        if (deps.role !== "shopkeeper") {
+        if (deps.role !== "shopkeeper" || isGuest || !deps.userId) {
           if (deps.threadId === "test") {
             return sanitizeToolOutput({ error: "Only shopkeepers can list their inventory." })
           }
-          // Graceful catalog fallback if invoked during a shopper conversation
+          // Graceful catalog fallback if invoked during a shopper or guest conversation
           const { data: catalogData, error: catalogErr } = await deps.supabase
-            .from("products")
-            .select("*")
-            .eq("active", true)
+            .from("public_catalog")
+            .select("id,title,price_cents,currency,stock,category,brand,store_name")
             .gt("stock", 0)
             .order("rating", { ascending: false, nullsFirst: false })
             .limit(limit)
           if (catalogErr) {
             return sanitizeToolOutput({ error: safeMessage(catalogErr.message), items: [] })
           }
-          const items = ((catalogData ?? []) as ProductDbRow[]).map(mapProductRow)
+          const items = ((catalogData ?? []) as unknown as ProductDbRow[]).map(mapProductRow)
           return sanitizeToolOutput({
             items,
             fallbackUsed: true,
@@ -937,7 +1685,7 @@ export function buildTools(deps: AgentDeps) {
         brand: z.string().nullable().describe("Product brand, or null to keep current."),
       }),
       execute: async ({ productId, title, description, priceCents, currency, stock, active, imageUrl, category, brand }) => {
-        if (deps.role !== "shopkeeper" || isGuest) {
+        if (deps.role !== "shopkeeper" || isGuest || !deps.userId) {
           await log({ step: "error", kind: "update_product", status: "failed", message: "Only shopkeepers can update products." })
           return sanitizeToolOutput({ error: "Only shopkeepers can update products." })
         }
@@ -995,6 +1743,7 @@ export function buildTools(deps: AgentDeps) {
         if (Object.keys(updates).length === 0) {
           return sanitizeToolOutput({ ok: true, message: "No changes to apply.", productId })
         }
+        const existingRecord: Record<string, unknown> = { ...(existing as Record<string, unknown>) }
         const { data: updated, error: updateErr } = await deps.supabase
           .from("products")
           .update(updates)
@@ -1022,6 +1771,39 @@ export function buildTools(deps: AgentDeps) {
           payload: updates,
           receipt: { productId, changedFields: Object.keys(changes) },
         })
+        const mergedTitle = "title" in updates ? updates.title : existingRecord.title
+        const mergedDescription = "description" in updates ? updates.description : existingRecord.description
+        const mergedImageUrl = "image_url" in updates ? updates.image_url : existingRecord.image_url
+        const mergedThumbnailUrl = "thumbnail_url" in updates ? updates.thumbnail_url : existingRecord.thumbnail_url
+        const mergedPriceCents = "price_cents" in updates ? updates.price_cents : existingRecord.price_cents
+        const mergedPriceUsdm = "price_USDM" in updates
+          ? updates.price_USDM
+          : (existingRecord.price_USDM ?? existingRecord.price_cusd ?? null)
+        const mergedCurrency = "currency" in updates ? updates.currency : existingRecord.currency
+        const mergedStock = "stock" in updates ? updates.stock : existingRecord.stock
+        const mergedCategory = "category" in updates ? updates.category : existingRecord.category
+        const mergedActive = Boolean("active" in updates ? updates.active : existingRecord.active)
+        auditProductPublicationCompleteness({
+          workflow: "agent_update",
+          action: "active" in updates ? "publish_transition" : "update",
+          shopkeeperId: deps.userId,
+          storeId: typeof existingRecord.store_id === "string" ? existingRecord.store_id : null,
+          productId,
+          sku: typeof existingRecord.sku === "string" ? existingRecord.sku : null,
+          previousPublished: Boolean(existingRecord.active),
+          product: {
+            title: mergedTitle,
+            description: mergedDescription,
+            imageUrl: mergedImageUrl,
+            thumbnailUrl: mergedThumbnailUrl,
+            priceCents: mergedPriceCents,
+            priceUsdm: mergedPriceUsdm,
+            currency: mergedCurrency,
+            stock: mergedStock,
+            category: mergedCategory,
+            active: mergedActive,
+          },
+        })
         return sanitizeToolOutput({ ok: true, productId, updated, changedFields: Object.keys(changes) })
       },
     }),
@@ -1039,50 +1821,217 @@ export function buildTools(deps: AgentDeps) {
         category: z.string().nullable(),
         brand: z.string().nullable(),
         settleToken: z.enum(["USDM"]).default("USDM"),
+        sku: z.string().max(40).nullable().optional().describe("Optional merchant SKU identifier (letters, numbers, ., _, -)."),
+        variant: z.string().max(80).nullable().optional().describe("Optional product variant (e.g. color or size) paired with SKU."),
+        idempotencyKey: z.string().max(128).nullable().optional().describe("Optional persistent idempotency key to prevent duplicate creation on retries."),
       }),
-      execute: async ({ title, description, priceCents, currency, stock, imageUrl, category, brand, settleToken }) => {
-        if (deps.role !== "shopkeeper" || isGuest) {
+      execute: async ({
+        title,
+        description,
+        priceCents,
+        currency,
+        stock,
+        imageUrl,
+        category,
+        brand,
+        settleToken,
+        sku: rawSku,
+        variant: rawVariant,
+        idempotencyKey: rawIdempotencyKey,
+      }) => {
+        if (deps.role !== "shopkeeper" || isGuest || !deps.userId) {
           await log({ step: "error", kind: "create_product", status: "failed", message: "Only shopkeepers can create products." })
           return sanitizeToolOutput({ error: "Only shopkeepers can create products." })
         }
-        const { data, error } = await deps.supabase
-          .from("products")
-          .insert({
-            shopkeeper_id: deps.userId,
-            title,
-            description,
-            price_cents: priceCents,
-            currency,
-            stock,
-            image_url: imageUrl,
-            category,
-            brand,
-            settle_token: settleToken,
-            active: true,
-            source: "native",
-          })
-          .select("id,title,price_cents,currency,stock,active")
-          .single()
-        if (error) {
-          await log({ step: "error", kind: "create_product", status: "failed", message: error.message })
-          return sanitizeToolOutput({ error: safeMessage(error.message) })
+        const skuResult = normalizeProductSku(rawSku)
+        if (!skuResult.ok) {
+          await log({ step: "error", kind: "create_product", status: "failed", message: skuResult.error })
+          return sanitizeToolOutput({ error: skuResult.error })
         }
-        await deps.supabase.from("audit_log").insert({
-          entity_type: "product",
-          entity_id: data.id,
-          action: "create",
-          actor_id: deps.userId,
-          actor_type: "agent",
-          changes: { created: true },
-          new_values: data,
+        const variantResult = normalizeProductVariant(rawVariant)
+        if (!variantResult.ok) {
+          await log({ step: "error", kind: "create_product", status: "failed", message: variantResult.error })
+          return sanitizeToolOutput({ error: variantResult.error })
+        }
+        const idempotencyKeyResult = normalizeIdempotencyKey(rawIdempotencyKey)
+        if (!idempotencyKeyResult.ok) {
+          await log({ step: "error", kind: "create_product", status: "failed", message: idempotencyKeyResult.error })
+          return sanitizeToolOutput({ error: idempotencyKeyResult.error })
+        }
+        const sku = skuResult.value
+        const variant = variantResult.value
+        const idempotencyKey = idempotencyKeyResult.value
+
+        const payloadFingerprint = computeCreatePayloadFingerprint({
+          title,
+          priceCents,
+          currency,
+          stock,
+          description,
+          imageUrl,
+          category,
+          variant,
         })
-        await log({
-          step: "execute",
-          kind: "create_product",
-          resource: `product:${data.id}`,
-          receipt: { productId: data.id, title: data.title },
-        })
-        return sanitizeToolOutput({ ok: true, product: data })
+
+        const turnKey = idempotencyKey
+          ? `idem:${idempotencyKey}`
+          : `payload:${payloadFingerprint}::sku:${sku ?? ""}::var:${variant ?? ""}`
+
+        const existingTurnCreate = turnProductCreates.get(turnKey)
+        if (existingTurnCreate) {
+          const prev = await existingTurnCreate
+          if (isSuccessfulProductCreateResult(prev)) {
+            return sanitizeToolOutput({
+              ok: true,
+              idempotent: true,
+              product: prev.product,
+            })
+          }
+        }
+
+        const shopkeeperId = deps.userId
+        const runCreate = async () => {
+          let resolvedStoreId: string | null = null
+          const { data: stores, error: storeErr } = await deps.supabase
+            .from("stores")
+            .select("id, owner_id")
+            .eq("owner_id", shopkeeperId)
+            .order("created_at", { ascending: true })
+            .limit(1)
+          if (!storeErr && Array.isArray(stores) && stores.length > 0) {
+            const store = stores[0] as { id?: unknown; owner_id?: unknown } | undefined
+            if (store && store.owner_id !== shopkeeperId) {
+              await log({
+                step: "error",
+                kind: "create_product",
+                status: "failed",
+                message: "Store ownership mismatch.",
+              })
+              return sanitizeToolOutput({ error: "Solo puedes publicar productos en tu propia tienda." })
+            }
+            if (store && typeof store.id === "string" && store.id.length > 0) {
+              resolvedStoreId = store.id
+            }
+          }
+
+          const priceUsdm = formatUnits(productUnitPriceWei(priceCents, currency, null), USDM_DECIMALS)
+
+          const outcome = await executeProtectedProductCreate({
+            supabase: deps.supabase,
+            shopkeeperId,
+            idempotencyKey,
+            sku,
+            variant,
+            payloadFingerprint,
+            insertPayload: {
+              shopkeeper_id: shopkeeperId,
+              ...(resolvedStoreId !== null ? { store_id: resolvedStoreId } : {}),
+              title,
+              description,
+              price_cents: priceCents,
+              price_USDM: priceUsdm,
+              currency,
+              stock,
+              image_url: imageUrl,
+              category,
+              brand,
+              settle_token: settleToken,
+              active: true,
+              source: "native",
+            },
+            selectColumns: "id,title,price_cents,currency,stock,active",
+          })
+
+          if (outcome.status === "idempotent_replay") {
+            await log({
+              step: "execute",
+              kind: "create_product",
+              resource: outcome.product ? `product:${outcome.product.id}` : undefined,
+              receipt: { productId: outcome.product?.id ?? null, idempotent: true },
+            })
+            return sanitizeToolOutput({ ok: true, idempotent: true, product: outcome.product })
+          }
+
+          if (outcome.status === "duplicate_conflict") {
+            await log({
+              step: "error",
+              kind: "create_product",
+              resource: `product:${outcome.existing.id}`,
+              status: "failed",
+              message: "Duplicate SKU/variant in merchant catalog.",
+            })
+            return sanitizeToolOutput({
+              error: "Ya existe un producto en tu tienda con ese SKU y variante. Usa updateProduct para modificarlo.",
+              duplicate: true,
+              existingProductId: outcome.existing.id,
+            })
+          }
+
+          if (outcome.status === "error") {
+            await log({ step: "error", kind: "create_product", status: "failed", message: outcome.message })
+            return sanitizeToolOutput({ error: safeMessage(outcome.message) })
+          }
+
+          const createdProduct = outcome.product
+          if (createdProduct) {
+            await deps.supabase.from("audit_log").insert({
+              entity_type: "product",
+              entity_id: createdProduct.id,
+              action: "create",
+              actor_id: shopkeeperId,
+              actor_type: "agent",
+              changes: { created: true },
+              new_values: createdProduct,
+            })
+          }
+          await log({
+            step: "execute",
+            kind: "create_product",
+            resource: createdProduct ? `product:${createdProduct.id}` : undefined,
+            receipt: {
+              productId: createdProduct?.id ?? null,
+              title: createdProduct?.title ?? title,
+            },
+          })
+          auditProductPublicationCompleteness({
+            workflow: "agent_create",
+            action: "create",
+            shopkeeperId,
+            storeId: resolvedStoreId,
+            productId: createdProduct?.id ?? null,
+            sku,
+            previousPublished: null,
+            product: {
+              title,
+              description,
+              imageUrl,
+              priceCents,
+              priceUsdm,
+              currency,
+              stock,
+              category,
+              active: true,
+            },
+          })
+          return sanitizeToolOutput(
+            idempotencyKey !== null
+              ? { ok: true, idempotent: false, product: createdProduct }
+              : { ok: true, product: createdProduct },
+          )
+        }
+
+        const pendingCreate = runCreate()
+        turnProductCreates.set(turnKey, pendingCreate)
+        try {
+          const result = await pendingCreate
+          if (!isSuccessfulProductCreateResult(result)) {
+            turnProductCreates.delete(turnKey)
+          }
+          return result
+        } catch (err) {
+          turnProductCreates.delete(turnKey)
+          throw err
+        }
       },
     }),
 
@@ -1928,6 +2877,177 @@ export function buildTools(deps: AgentDeps) {
           ok: true,
           metrics,
           summary: `Embudo de liquidación: ${metrics.totalInitiated} iniciadas -> ${metrics.totalEscrowed} en garantía -> ${metrics.totalSettled} liberadas. Conversión ${metrics.conversionRatePct}%, disputa ${metrics.disputeRatePct}%, latencia promedio ${metrics.avgReleaseMinutes} min.`,
+        })
+      },
+    }),
+
+    inspectMerchantActivationStatus: tool({
+      description:
+        "Inspect the authenticated shopkeeper's real 5-stage merchant activation pipeline (store profile, KYC/RUT vault, transparent economics mandate, ePayco/PSE split readiness, and storefront visibility) plus queued AI Agent actions.",
+      inputSchema: InspectMerchantActivationStatusInputSchema,
+      execute: async ({ storeId }) => {
+        await log({
+          step: "decide",
+          kind: "inspect_merchant_activation_status",
+          payload: { hasStoreId: Boolean(storeId) },
+        })
+        if (deps.role !== "shopkeeper" || isGuest) {
+          return sanitizeToolOutput({
+            ok: false,
+            error: "Solo los comercios registrados pueden consultar el estado de activación de su tienda.",
+          })
+        }
+
+        interface MerchantStoreActivationRow {
+          id: string
+          name: string
+          slug?: string | null
+          country_code?: string | null
+          department_code?: string | null
+          municipality_code?: string | null
+          kyc_status?: string | null
+          onboarding_stage?: string | null
+          celo_rail_status?: string | null
+          fiat_split_status?: string | null
+          epayco_merchant_id?: string | null
+          active?: boolean | null
+        }
+
+        interface MerchantKycActivationRow {
+          review_status?: string | null
+          rut_storage_path?: string | null
+          split_entity_code?: string | null
+          mandate_accepted_at?: string | null
+          action_required_fields?: string[] | null
+        }
+
+        const isMissingCol = (err: { code?: string; message?: string } | null): boolean =>
+          Boolean(err && (err.code === "42703" || err.code === "PGRST204"))
+
+        const readStore = async (columns: string) => {
+          let q = deps.supabase
+            .from("stores")
+            .select(columns)
+            .eq("owner_id", deps.userId)
+          if (storeId) {
+            q = q.eq("id", storeId)
+          }
+          return q.order("created_at", { ascending: true }).limit(1).maybeSingle()
+        }
+
+        let legacySchemaFallback = false
+        let storeRes = await readStore(
+          "id,name,slug,country_code,department_code,municipality_code,kyc_status,onboarding_stage,celo_rail_status,fiat_split_status,epayco_merchant_id,active",
+        )
+        if (isMissingCol(storeRes.error)) {
+          legacySchemaFallback = true
+          storeRes = await readStore(
+            "id,name,slug,country_code,department_code,municipality_code,kyc_status,epayco_merchant_id,active",
+          )
+        }
+        if (isMissingCol(storeRes.error)) {
+          legacySchemaFallback = true
+          storeRes = await readStore("id,name,slug,kyc_status,active")
+        }
+
+        if (storeRes.error) {
+          await log({
+            step: "error",
+            kind: "inspect_merchant_activation_status",
+            status: "failed",
+            message: storeRes.error.message,
+          })
+          return sanitizeToolOutput({ ok: false, error: safeMessage(storeRes.error.message) })
+        }
+
+        const store = (storeRes.data ?? null) as MerchantStoreActivationRow | null
+        if (!store) {
+          const emptyPipeline = buildMerchantActivationPipeline({
+            storeExists: false,
+            kycStatus: "pending",
+          })
+          return sanitizeToolOutput({
+            ok: true,
+            storeId: null,
+            storeName: null,
+            storeSlug: null,
+            pipeline: emptyPipeline,
+            economics: LANARK_TRANSPARENT_ECONOMICS,
+            summary: "Aún no tienes un comercio registrado. Completa el paso 1 del registro para iniciar tu activación.",
+          })
+        }
+
+        let kycRes = await deps.supabase
+          .from("store_kyc_records")
+          .select("review_status,rut_storage_path,split_entity_code,mandate_accepted_at,action_required_fields")
+          .eq("store_id", store.id)
+          .maybeSingle()
+
+        if (isMissingCol(kycRes.error)) {
+          legacySchemaFallback = true
+          kycRes = await deps.supabase
+            .from("store_kyc_records")
+            .select("review_status,rut_storage_path")
+            .eq("store_id", store.id)
+            .maybeSingle()
+        }
+
+        const kycRow = (!kycRes.error ? (kycRes.data ?? null) : null) as MerchantKycActivationRow | null
+
+        const effectiveKycStatus = store.kyc_status ?? kycRow?.review_status ?? "pending"
+        const hasTerritory = Boolean(store.department_code && store.municipality_code) || !store.country_code
+        const publiclyVisible =
+          Boolean(store.active) &&
+          (effectiveKycStatus === "verified" ||
+            (effectiveKycStatus === "pending_review" && store.onboarding_stage === "live"))
+
+        const pipeline = buildMerchantActivationPipeline({
+          storeExists: true,
+          storeName: store.name,
+          hasTerritory,
+          kycStatus: effectiveKycStatus,
+          onboardingStage: store.onboarding_stage ?? null,
+          publiclyVisible,
+          hasRutDocument: Boolean(kycRow?.rut_storage_path),
+          mandateAccepted:
+            kycRow?.mandate_accepted_at != null
+              ? true
+              : effectiveKycStatus === "verified"
+                ? true
+                : undefined,
+          hasSplitPayoutAccount: Boolean(kycRow?.split_entity_code || store.epayco_merchant_id),
+          hasEpaycoMerchantId: Boolean(store.epayco_merchant_id),
+          fiatSplitStatus: store.fiat_split_status ?? null,
+          hasCeloWallet: store.celo_rail_status === "active" || store.celo_rail_status === "pending_activation",
+          celoRailStatus: store.celo_rail_status ?? null,
+          legacySchemaFallback,
+          actionRequiredFields: kycRow?.action_required_fields ?? [],
+        })
+
+        await log({
+          step: "execute",
+          kind: "inspect_merchant_activation_status",
+          resource: `store:${store.id}`,
+          receipt: {
+            summaryStatus: pipeline.summaryStatus,
+            allValidated: pipeline.allValidated,
+            actionCount: pipeline.agentActions.length,
+          },
+        })
+
+        const verifiedCount = pipeline.stages.filter((s) => s.status === "verified").length
+        const summary = pipeline.allValidated
+          ? `Comercio "${store.name}" 100% validado (${verifiedCount}/${pipeline.stages.length} etapas verificadas).`
+          : `Comercio "${store.name}": ${verifiedCount}/${pipeline.stages.length} etapas verificadas, estado ${pipeline.summaryStatus}, ${pipeline.agentActions.length} acción(es) en cola.`
+
+        return sanitizeToolOutput({
+          ok: true,
+          storeId: store.id,
+          storeName: store.name,
+          storeSlug: store.slug ?? null,
+          pipeline,
+          economics: LANARK_TRANSPARENT_ECONOMICS,
+          summary,
         })
       },
     }),

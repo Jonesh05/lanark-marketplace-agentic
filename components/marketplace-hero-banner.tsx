@@ -8,6 +8,8 @@ import { BrowseLocationPicker } from "@/components/location/browse-location-pick
 import { StoreDiscovery } from "@/components/marketplace/store-discovery"
 import { discoveryHref } from "@/components/marketplace/discovery"
 import { MobileSearch } from "@/components/marketplace/mobile-search"
+import { foldSpanishSearchText } from "@/domain/value-objects/catalog-search"
+import { resolveCanonicalMarketplaceCategory } from "@/domain/value-objects/marketplace-taxonomy"
 
 export interface HeroStore {
   name: string
@@ -22,7 +24,12 @@ export interface HeroStore {
 export interface MarketplaceHeroBannerProps {
   region: RequestRegion
   stores: HeroStore[]
-  categories: Array<{ name: string; count: number }>
+  categories: Array<{
+    key?: string
+    name: string
+    count: number
+    storeCount?: number
+  }>
   totalProducts: number
   initialQuery?: string
   storesLabel?: string
@@ -45,6 +52,10 @@ export function MarketplaceHeroBanner({
   const browseRegion = selectedRegion ?? localRegion
   const filter = { q: initialQuery, category: activeCategory, store: activeStore }
   const filtered = Boolean(initialQuery || activeCategory || activeStore)
+  const activeCategoryKey = activeCategory
+    ? resolveCanonicalMarketplaceCategory(activeCategory)?.key ?? null
+    : null
+  const foldedActiveCategory = activeCategory ? foldSpanishSearchText(activeCategory) : ""
 
   return (
     <>
@@ -85,11 +96,36 @@ export function MarketplaceHeroBanner({
           </div>
           <nav aria-label="Categorías del catálogo" className="mt-6 flex items-center gap-1 overflow-x-auto border-t border-border pt-2">
             <Link href={discoveryHref(filter, { category: undefined })} aria-current={!activeCategory ? "page" : undefined} className={`inline-flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm ${!activeCategory ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>Todo</Link>
-            {categories.map((category) => (
-              <Link key={category.name} href={discoveryHref(filter, { category: category.name })} aria-current={activeCategory === category.name ? "page" : undefined} className={`inline-flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm capitalize ${activeCategory === category.name ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-                {category.name}<span className="text-xs tabular-nums text-muted-foreground">{category.count}</span>
-              </Link>
-            ))}
+            {categories.map((category) => {
+              const categoryKey =
+                category.key ?? resolveCanonicalMarketplaceCategory(category.name)?.key ?? null
+              const isActive = Boolean(
+                activeCategory &&
+                  (activeCategory === category.name ||
+                    (activeCategoryKey !== null &&
+                      categoryKey !== null &&
+                      activeCategoryKey === categoryKey) ||
+                    (foldedActiveCategory.length > 0 &&
+                      foldSpanishSearchText(category.name) === foldedActiveCategory)),
+              )
+              const productLabel = category.count === 1 ? "producto" : "productos"
+              const categoryTitle =
+                category.storeCount && category.storeCount > 1
+                  ? `${category.name} · ${category.count} ${productLabel} en ${category.storeCount} comercios`
+                  : `${category.name} · ${category.count} ${productLabel}`
+              return (
+                <Link
+                  key={category.key ?? category.name}
+                  href={discoveryHref(filter, { category: category.name })}
+                  aria-current={isActive ? "page" : undefined}
+                  title={categoryTitle}
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm ${isActive ? "border-accent text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+                >
+                  {category.name}
+                  <span className="text-xs tabular-nums text-muted-foreground">{category.count}</span>
+                </Link>
+              )
+            })}
           </nav>
           {categoriesError && <p role="status" className="mt-2 text-sm text-muted-foreground">No pudimos cargar las categorías. Puedes buscar productos o recargar la página.</p>}
         </div>

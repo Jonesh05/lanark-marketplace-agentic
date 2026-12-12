@@ -33,7 +33,7 @@ interface ProductRow {
   shopkeeper_id: string | null
 }
 
-async function openCartId(
+async function findOpenCartId(
   supabase: SupabaseClient,
   userId: string,
 ): Promise<{ id?: string; error?: string }> {
@@ -44,7 +44,15 @@ async function openCartId(
     .eq('status', 'open')
     .maybeSingle<{ id: string }>()
   if (selErr) return { error: selErr.message }
-  if (existing?.id) return { id: existing.id }
+  return existing?.id ? { id: existing.id } : {}
+}
+
+async function openCartId(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<{ id?: string; error?: string }> {
+  const existing = await findOpenCartId(supabase, userId)
+  if (existing.error || existing.id) return existing
 
   const { data: created, error: insErr } = await supabase
     .from('carts')
@@ -58,14 +66,14 @@ async function openCartId(
 export async function GET() {
   try {
     const { supabase } = await createRouteHandlerClient()
-    const { data: userRes } = await supabase.auth.getUser()
+    const { data: userRes, error: authError } = await supabase.auth.getUser()
     const user = userRes.user
-    if (!user)
-      return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+    if (authError || !user)
+      return NextResponse.json({ ok: true, authenticated: false, items: [] })
 
-    const cart = await openCartId(supabase, user.id)
+    const cart = await findOpenCartId(supabase, user.id)
     if (cart.error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
-    if (!cart.id) return NextResponse.json({ ok: true, items: [] })
+    if (!cart.id) return NextResponse.json({ ok: true, authenticated: true, items: [] })
 
     const { data, error } = await supabase
       .from('cart_items')
@@ -76,7 +84,7 @@ export async function GET() {
       .order('created_at', { ascending: false })
 
     if (error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
-    return NextResponse.json({ ok: true, items: data ?? [] })
+    return NextResponse.json({ ok: true, authenticated: true, items: data ?? [] })
   } catch {
     return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
   }

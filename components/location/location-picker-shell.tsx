@@ -46,10 +46,10 @@ export function LocationPickerShell({
           // Do not focus the search box on open: on a phone that would raise
           // the keyboard over the list before the person asked for it.
           onOpenAutoFocus={(event) => event.preventDefault()}
-          className="max-h-[88svh] gap-0 overflow-y-auto rounded-t-2xl border-border/80 bg-card p-0"
+          className="max-h-[88svh] gap-0 overflow-y-auto rounded-t-xl border-border/60 bg-card p-0 shadow-xl"
         >
           <SheetHeader className="gap-1 border-b border-border/60 px-3 py-3 pr-12">
-            <SheetTitle className="font-mono text-[11px] font-normal uppercase tracking-widest text-muted-foreground">
+            <SheetTitle className="text-sm font-medium text-foreground">
               {title}
             </SheetTitle>
             <SheetDescription className="text-xs">{description}</SheetDescription>
@@ -67,10 +67,10 @@ export function LocationPickerShell({
         align="start"
         sideOffset={8}
         aria-label={title}
-        className="max-h-[80svh] w-[22rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-border/80 bg-card p-0 shadow-2xl shadow-black/40"
+        className="max-h-[80svh] w-[22rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg border-border/60 bg-popover p-0 shadow-xl"
       >
         <div className="flex flex-col gap-1 border-b border-border/60 px-3 py-2.5">
-          <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+          <span className="text-sm font-medium text-foreground">
             {title}
           </span>
           <span className="text-xs text-muted-foreground">{description}</span>

@@ -16,11 +16,14 @@ export const existingCatalogProductSchema = z.object({
   negotiable: z.boolean().nullable(),
   category: z.string().nullable(),
   description: z.string().nullable(),
+  image_url: z.string().nullable().optional(),
+  thumbnail_url: z.string().nullable().optional(),
 })
 
 export type ExistingCatalogProduct = z.infer<typeof existingCatalogProductSchema>
 
-export const EXISTING_PRODUCT_COLUMNS = "id, sku, active, negotiable, category, description"
+export const EXISTING_PRODUCT_COLUMNS =
+  "id, sku, active, negotiable, category, description, image_url, thumbnail_url"
 
 /** One row of the single upsert statement. Every record has the same keys. */
 export interface CatalogUpsertRecord {

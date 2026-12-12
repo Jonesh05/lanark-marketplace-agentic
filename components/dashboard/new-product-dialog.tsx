@@ -17,12 +17,27 @@ import {
 } from "@/components/ui/dialog"
 import { createProduct } from "@/app/actions/products"
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2).padEnd(8, "0")}`
+}
+
 export function NewProductDialog() {
   const [open, setOpen] = useState(false)
   const [pending, startTransition] = useTransition()
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(generateIdempotencyKey)
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (nextOpen && !open) {
+      setIdempotencyKey(generateIdempotencyKey())
+    }
+    setOpen(nextOpen)
+  }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button className="h-11 gap-2">
           <Plus className="h-4 w-4" />
@@ -44,11 +59,13 @@ export function NewProductDialog() {
               else {
                 toast.success("Tu producto está publicado.")
                 setOpen(false)
+                setIdempotencyKey(generateIdempotencyKey())
               }
             })
           }}
           className="flex flex-col gap-4"
         >
+          <input type="hidden" name="idempotency_key" value={idempotencyKey} />
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="title" className="text-sm text-muted-foreground">Nombre del producto</Label>
             <Input id="title" name="title" required maxLength={120} />

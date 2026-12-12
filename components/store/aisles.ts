@@ -1,8 +1,10 @@
+import { consolidateStoreAisles } from "@/domain/value-objects/store-aisle-algorithm"
 import type { Product } from "@/lib/types"
 
 /**
- * A store read as aisles ("pasillos"): its products grouped by their real
- * `category`. Pure data, no markup, so the store page stays a composition.
+ * A store read as aisles ("pasillos"): its products grouped and consolidated
+ * through the canonical storefront aisle algorithm. Pure data, no markup, so
+ * the store page stays a composition.
  */
 
 export type AisleKind = "offers" | "category" | "rest"
@@ -67,24 +69,15 @@ function byShelfOrder(a: Product, b: Product): number {
 }
 
 /**
- * Real categories, fullest first, followed by uncategorized products.
+ * Canonical consolidated aisles, fullest first, with anti-orphan folding and
+ * adaptive caps handled by `consolidateStoreAisles`.
  * Do not merchandise discounts until checkout supports effective prices.
  */
 export function buildAisles(products: Product[], labels: AisleLabels): Aisle[] {
-  const groups = new Map<string, { title: string; items: Product[] }>()
-  const rest: Product[] = []
-
-  for (const product of products) {
-    const raw = product.category?.trim()
-    if (!raw) {
-      rest.push(product)
-      continue
-    }
-    const groupKey = raw.toLowerCase()
-    const group = groups.get(groupKey)
-    if (group) group.items.push(product)
-    else groups.set(groupKey, { title: formatCategory(raw), items: [product] })
-  }
+  const consolidated = consolidateStoreAisles(products, {
+    fallbackLabel: labels.rest,
+    unifiedLabel: labels.everything,
+  })
 
   // Two categories can slugify alike, and one can be named like a fixed
   // aisle, so every key is made unique before it becomes an anchor.
@@ -97,41 +90,30 @@ export function buildAisles(products: Product[], labels: AisleLabels): Aisle[] {
     return key
   }
 
-  const aisles: Aisle[] = []
+  const isSole = consolidated.length === 1
 
-  const categories = [...groups.values()].sort(
-    (a, b) =>
-      b.items.length - a.items.length || a.title.localeCompare(b.title, "es"),
-  )
-  let number = 0
-  for (const group of categories) {
-    number += 1
-    const key = uniqueKey(slugify(group.title))
-    aisles.push({
+  return consolidated.map((aisle, index) => {
+    const key = uniqueKey(slugify(aisle.key))
+    const kind: AisleKind = aisle.isOverflowBucket ? "rest" : "category"
+    const title = aisle.isOverflowBucket
+      ? isSole
+        ? labels.everything
+        : labels.rest
+      : aisle.label
+    const shortTitle = aisle.isOverflowBucket
+      ? isSole
+        ? labels.everything
+        : labels.restShort
+      : aisle.label
+
+    return {
       key,
       anchor: ANCHOR_PREFIX + key,
-      kind: "category",
-      title: group.title,
-      shortTitle: group.title,
-      number,
-      items: [...group.items].sort(byShelfOrder),
-    })
-  }
-
-  if (rest.length > 0) {
-    number += 1
-    const alone = categories.length === 0
-    const key = uniqueKey(slugify(labels.restShort))
-    aisles.push({
-      key,
-      anchor: ANCHOR_PREFIX + key,
-      kind: "rest",
-      title: alone ? labels.everything : labels.rest,
-      shortTitle: alone ? labels.everything : labels.restShort,
-      number,
-      items: [...rest].sort(byShelfOrder),
-    })
-  }
-
-  return aisles
+      kind,
+      title,
+      shortTitle,
+      number: index + 1,
+      items: [...aisle.products].sort(byShelfOrder),
+    }
+  })
 }

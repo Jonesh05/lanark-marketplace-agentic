@@ -32,6 +32,12 @@ const nextConfig = {
   },
 
   serverExternalPackages: ["pino", "pino-pretty", "lokijs", "encoding"],
+  experimental: {
+    // Next.js 16.x Turbopack persistent dev cache can restore a partial
+    // route table on warm restarts (leaving only "/" and 404ing all other
+    // routes and dynamic chunks). Disable FS cache in dev.
+    turbopackFileSystemCacheForDev: false,
+  },
   turbopack: {
     resolveAlias: {
       // wagmi/core does an optional `import('accounts')`; stub it so the

@@ -88,7 +88,7 @@ describe("parseNumericWei — PostgreSQL/PostgREST numeric & scientific notation
 })
 
 describe("ColombiaPseRampAdapter — MiniPay, Bancolombia ban, Koywe secret fallback & timeouts", () => {
-  it("succeeds for eldorado_minipay with https:// checkoutUrl and blocks Bancolombia / Wompi / Nequi / 1007", async () => {
+  it("succeeds for eldorado_minipay with https:// checkoutUrl, blocks forbidden PSP providers, and allows Bancolombia/Nequi ACH buyer banks", async () => {
     const adapter = new ColombiaPseRampAdapter()
 
     const okRes = await adapter.initiatePseOnRamp({
@@ -104,8 +104,7 @@ describe("ColombiaPseRampAdapter — MiniPay, Bancolombia ban, Koywe secret fall
     const forbiddenPayloads = [
       { ...BASE_INPUT, provider: "wompi" },
       { ...BASE_INPUT, provider: "bancolombia" },
-      { ...BASE_INPUT, provider: "eldorado_minipay", bankCode: "1007", bankName: "Bancolombia" },
-      { ...BASE_INPUT, provider: "eldorado_minipay", bankCode: "1507", bankName: "Nequi" },
+      { ...BASE_INPUT, provider: "nequi" },
       { ...BASE_INPUT, provider: "koywe", bankCode: "1001", bankName: "Wompi PSE" },
     ]
 
@@ -114,6 +113,23 @@ describe("ColombiaPseRampAdapter — MiniPay, Bancolombia ban, Koywe secret fall
       assert.equal(res.ok, false)
       assert.equal(res.error, "bancolombia_provider_forbidden")
     }
+
+    // Bancolombia (1007) and Nequi (1507) are valid ACH buyer banks under allowed providers
+    const bancolombiaBuyer = await adapter.initiatePseOnRamp({
+      ...BASE_INPUT,
+      provider: "eldorado_minipay",
+      bankCode: "1007",
+      bankName: "Bancolombia",
+    })
+    assert.equal(bancolombiaBuyer.ok, true)
+
+    const nequiBuyer = await adapter.initiatePseOnRamp({
+      ...BASE_INPUT,
+      provider: "eldorado_minipay",
+      bankCode: "1507",
+      bankName: "Nequi",
+    })
+    assert.equal(nequiBuyer.ok, true)
   })
 
   it("supports both KOYWE_SECRET and KOYWE_CLIENT_SECRET while preserving missingEnvVars", () => {
@@ -525,13 +541,20 @@ describe("Colombia direct PSE gateway ordering, ePayco/Koywe/BlindPay payloads &
       })
       assert.equal(verifyPseSandboxToken(expiredToken), null)
 
-      // Bancolombia / 1007 must never be signed in sandbox
+      // Bancolombia (1007) and Nequi (1507) as ACH buyer banks ARE allowed in sandbox
+      const bancolombiaToken = signPseSandboxToken({
+        ...payload,
+        bankCode: "1007",
+        bankName: "Bancolombia",
+      })
+      assert.equal(verifyPseSandboxToken(bancolombiaToken)?.bankCode, "1007")
+
+      // Wompi gateway must never be signed in sandbox
       assert.throws(
         () =>
           signPseSandboxToken({
             ...payload,
-            bankCode: "1007",
-            bankName: "Bancolombia",
+            bankName: "Wompi PSE",
           }),
         ForbiddenBankProviderError,
       )

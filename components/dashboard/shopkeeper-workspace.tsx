@@ -3,7 +3,8 @@
 import React, { useMemo, useState } from "react"
 import Link from "next/link"
 import { toast } from "sonner"
-import { ArrowRight, Check, Copy, ExternalLink, Search } from "lucide-react"
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, Copy, ExternalLink, Search, X } from "lucide-react"
+import { resolveStoreVisibilityStatus } from "@/domain/value-objects/seller-onboarding"
 import type { Product, Offer, Order, OrderItem, Profile, Store } from "@/lib/types"
 import type { MoneyBucket, SellerMetrics } from "@/lib/metrics/seller"
 import {
@@ -22,6 +23,7 @@ import { ProductActions } from "@/components/dashboard/product-actions"
 import { OrderFulfillmentActions } from "@/components/dashboard/order-fulfillment"
 import { ReleaseOrderButton } from "@/components/dashboard/settle-order"
 import { OrderDeliveryDrawer } from "@/components/dashboard/order-delivery-drawer"
+import { paymentBadge, paymentRailLabel } from "@/lib/orders/status-presenter"
 import { SalesSeriesChart } from "@/components/dashboard/sales-series-chart"
 import {
   BiCopilot,
@@ -54,6 +56,7 @@ export interface ShopkeeperWorkspaceProps {
   biProducts: BiProductMargin[]
   biVelocity: BiStockVelocityItem[]
   biFunnel: BiSettlementFunnel
+  justOnboarded?: boolean
 }
 
 type WorkspaceTab = "caja" | "pedidos" | "inventario" | "clientes" | "copiloto"
@@ -70,11 +73,6 @@ const FULFILLMENT_LABEL: Record<string, string> = {
   pending_review: "Por aprobar", accepted: "Aceptado", preparing: "En preparación",
   dispatched: "Despachado", delivered: "Entregado", rejected: "Rechazado", cancelled: "Cancelado",
 }
-const PAYMENT_LABEL: Record<string, string> = {
-  preinscribed: "Por autorizar", pending: "Pago pendiente", awaiting_settlement: "Por pagar",
-  escrowed: "En garantía", submitted: "Pago enviado", settled: "Recibido",
-  confirmed: "En garantía", failed: "Fallido", disputed: "En disputa", cancelled: "Cancelado",
-}
 const ACTIVE_FULFILLMENT = new Set(["pending_review", "accepted", "preparing", "dispatched"])
 const TABS: { id: WorkspaceTab; label: string }[] = [
   { id: "caja", label: "Diario" }, { id: "pedidos", label: "Pedidos" },
@@ -83,7 +81,7 @@ const TABS: { id: WorkspaceTab; label: string }[] = [
 ]
 
 export function ShopkeeperWorkspace({
-  profile, store, products, offers, orders, orderItems, metrics, salesRollups, biProducts, biVelocity, biFunnel,
+  profile, store, products, offers, orders, orderItems, metrics, salesRollups, biProducts, biVelocity, biFunnel, justOnboarded,
 }: ShopkeeperWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("caja")
   const [orderFilter, setOrderFilter] = useState<OrderFilter>("activos")
@@ -91,6 +89,8 @@ export function ShopkeeperWorkspace({
   const [inventoryFilter, setInventoryFilter] = useState<InventoryFilter>("todos")
   const [inventorySearch, setInventorySearch] = useState("")
   const [copiedStoreLink, setCopiedStoreLink] = useState(false)
+  const [dismissedOnboarded, setDismissedOnboarded] = useState(false)
+  const visibilityStatus = store ? resolveStoreVisibilityStatus(store.kyc_status) : null
   const unavailable = metrics.dataStatus === "error"
   const partial = metrics.dataStatus === "partial"
   const live = products.filter((p) => p.active).length
@@ -173,6 +173,128 @@ export function ShopkeeperWorkspace({
           <Button asChild variant="outline" className="min-h-11 text-sm"><Link href="/app">Abrir chat</Link></Button>
         </div>
       </header>
+
+      {!store && (
+        <section
+          aria-labelledby="onboarding-cta-title"
+          className="flex flex-wrap items-center justify-between gap-6"
+        >
+          <div className="max-w-2xl space-y-2">
+            <h2 id="onboarding-cta-title" className="font-serif text-2xl text-foreground sm:text-3xl">
+              Activa tu comercio
+            </h2>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Completa tus datos, valida tu identidad y publica tus primeros productos para aparecer en el catálogo de LANARK.
+            </p>
+          </div>
+          <Button
+            asChild
+            className="min-h-11 shrink-0 bg-accent px-5 text-sm font-medium text-accent-foreground hover:bg-accent/90"
+          >
+            <Link href="/profile/seller?onboarding=1">
+              Comenzar registro
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </Button>
+        </section>
+      )}
+
+      {justOnboarded && store && !dismissedOnboarded && (
+        <div
+          role="status"
+          className={
+            visibilityStatus?.isPubliclyVisible
+              ? "flex flex-wrap items-start justify-between gap-4 border-l-2 border-emerald-400 pl-4"
+              : "flex flex-wrap items-start justify-between gap-4 border-l-2 border-amber-400 pl-4"
+          }
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            {visibilityStatus?.isPubliclyVisible ? (
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+            )}
+            <div className="min-w-0 space-y-1">
+              <p
+                className={
+                  visibilityStatus?.isPubliclyVisible
+                    ? "text-sm font-medium text-emerald-300"
+                    : "text-sm font-medium text-amber-300"
+                }
+              >
+                {visibilityStatus?.badgeLabel ?? "Registro recibido"}
+              </p>
+              <p className="text-sm leading-relaxed text-foreground">
+                {visibilityStatus?.isPubliclyVisible
+                  ? `¡Bienvenido a LANARK! ${storeName} pasó la validación KYC simple y ya está visible en el catálogo con ${live} ${live === 1 ? "producto" : "productos"}.`
+                  : `Registro recibido para ${storeName}. Estado actual: ${visibilityStatus?.badgeLabel ?? "Pendiente de verificación"}.`}
+              </p>
+              {!visibilityStatus?.isPubliclyVisible && visibilityStatus?.description && (
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {visibilityStatus.description}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {visibilityStatus?.isPubliclyVisible ? (
+              store.slug && (
+                <Button
+                  asChild
+                  className="min-h-11 bg-accent px-4 text-sm font-medium text-accent-foreground hover:bg-accent/90"
+                >
+                  <Link href={`/store/${store.slug}`}>
+                    Ver mi tienda
+                    <ExternalLink className="h-4 w-4" />
+                  </Link>
+                </Button>
+              )
+            ) : (
+              <Button asChild variant="outline" className="min-h-11 border-amber-400/40 text-sm hover:bg-amber-400/10">
+                <Link href="/profile/seller?onboarding=1">Revisar registro</Link>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => setDismissedOnboarded(true)}
+              aria-label="Cerrar notificación de registro"
+              className="min-h-11 min-w-11 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {store && visibilityStatus && !visibilityStatus.isPubliclyVisible && !justOnboarded && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-4 border-l-2 border-amber-400 pl-4"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium text-amber-300">
+                {visibilityStatus.badgeLabel}
+              </p>
+              <p className="text-sm leading-relaxed text-foreground">
+                {visibilityStatus.description}
+              </p>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Tu tienda aún no es visible en el catálogo público ni acepta checkout hasta completar la validación KYC simple.
+              </p>
+            </div>
+          </div>
+          <Button asChild variant="outline" className="min-h-11 shrink-0 border-amber-400/40 text-sm hover:bg-amber-400/10">
+            <Link href="/profile/seller?onboarding=1">
+              Continuar registro
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </Button>
+        </div>
+      )}
 
       <nav aria-label="Secciones del comercio" className="flex gap-1 overflow-x-auto border-b border-border">
         {TABS.map((tab) => (
@@ -450,7 +572,8 @@ export function ShopkeeperWorkspace({
                 const fulfillment = order.fulfillment_status ?? "pending_review"
                 const isVerifiedSettled = order.status === "settled" || order.status === "confirmed"
                 const isPreinscribed = order.status === "preinscribed"
-                const railLabel = order.payment_rail === "pse_colombia" ? "PSE Colombia" : "Celo On-Chain"
+                const railLabel = paymentRailLabel(order.payment_rail)
+                const payment = paymentBadge(order.status, order.payment_rail)
                 return (
                   <li key={order.id} className="space-y-4 py-6">
                     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -464,17 +587,17 @@ export function ShopkeeperWorkspace({
                       <div className="flex flex-wrap items-center gap-3 text-sm">
                         <span className={`border-l-2 pl-2 ${isVerifiedSettled ? "border-emerald-400 text-emerald-300" : isPreinscribed ? "border-amber-400 text-amber-300" : "border-accent"}`}>
                           {isVerifiedSettled
-                            ? `Venta liquidada verificada · ${PAYMENT_LABEL[order.status] ?? order.status}`
+                            ? `Venta verificada · ${payment.label}`
                             : isPreinscribed
                               ? "Preinscrita · pendiente de pago"
-                              : (PAYMENT_LABEL[order.status] ?? order.status)}
+                              : payment.label}
                         </span>
                         <span className="text-muted-foreground">{FULFILLMENT_LABEL[fulfillment] ?? fulfillment}</span>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-sm">
                         {(order.deposit_tx_hash || order.tx_hash) && <a className="inline-flex min-h-11 items-center text-accent hover:underline" href={explorerTxUrl((order.deposit_tx_hash ?? order.tx_hash) as string)} target="_blank" rel="noopener noreferrer">Ver depósito ↗</a>}
                         {order.release_tx_hash && <a className="inline-flex min-h-11 items-center text-accent hover:underline" href={explorerTxUrl(order.release_tx_hash)} target="_blank" rel="noopener noreferrer">Ver liberación ↗</a>}
-                        <OrderDeliveryDrawer orderId={order.id} orderStatus={order.status} purchaseRef={order.purchase_ref} />
+                        <OrderDeliveryDrawer orderId={order.id} orderStatus={order.status} paymentRail={order.payment_rail} purchaseRef={order.purchase_ref} />
                         {order.status === "escrowed" && <ReleaseOrderButton orderId={order.id} label="Liberar pago" />}
                         <OrderFulfillmentActions orderId={order.id} status={fulfillment} />
                       </div>

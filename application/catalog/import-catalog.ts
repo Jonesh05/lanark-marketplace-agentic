@@ -25,6 +25,7 @@ import type {
   CatalogPreviewResult,
   CatalogPreviewRow,
 } from "@/lib/catalog-import/types"
+import { auditProductPublicationCompleteness } from "@/application/catalog/publication-completeness-audit"
 
 export type CatalogSessionClient = Awaited<ReturnType<typeof createClient>>
 type Failure = { ok: false; error: CatalogImportErrorCode; diagnostic?: string }
@@ -271,6 +272,35 @@ export async function commitCatalogImportUseCase(input: {
     if (writtenRows.length !== records.length) {
       logFailure("upsert", "row_count_mismatch")
       return { ok: false, error: "write_unconfirmed" }
+    }
+
+    for (let index = 0; index < plan.length; index += 1) {
+      const item = plan[index]
+      const writtenId = readString(writtenRows[index], "id")
+      auditProductPublicationCompleteness({
+        workflow: "catalog_import",
+        action:
+          item.existing !== null && item.existing.active !== item.published
+            ? "publish_transition"
+            : "import",
+        shopkeeperId: userId,
+        storeId,
+        productId: writtenId ?? item.existing?.id ?? null,
+        sku: item.row.sku,
+        previousPublished: item.existing ? item.existing.active : null,
+        product: {
+          title: item.row.name,
+          description: item.description,
+          imageUrl: item.existing?.image_url ?? null,
+          thumbnailUrl: item.existing?.thumbnail_url ?? null,
+          priceCents: item.row.priceCents,
+          priceUsdm: records[index]?.price_USDM ?? null,
+          currency: "COP",
+          stock: item.row.stock,
+          category: item.category,
+          active: item.published,
+        },
+      })
     }
 
     let audit: CatalogAuditOutcome = { ok: true }

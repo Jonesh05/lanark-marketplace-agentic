@@ -55,7 +55,7 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${GeistSans.variable} ${GeistMono.variable} bg-background dark`}
     >
-      <body className="pb-20 font-sans antialiased md:pb-0">
+      <body suppressHydrationWarning className="pb-20 font-sans antialiased md:pb-0">
         <ThemeProvider
           attribute="class"
           defaultTheme="dark"

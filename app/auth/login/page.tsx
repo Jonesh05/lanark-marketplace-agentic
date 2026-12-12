@@ -3,6 +3,20 @@ import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
 import { LoginPanel } from "@/components/auth/login-panel"
 
+function sanitizeNextPath(raw: string | undefined): string | null {
+  if (typeof raw !== "string") return null
+  const value = raw.trim()
+  if (!value.startsWith("/") || value.startsWith("//")) return null
+  if (value.includes("\\") || /[\u0000-\u001f]/.test(value)) return null
+  try {
+    const url = new URL(value, "https://lanark.local")
+    if (url.origin !== "https://lanark.local") return null
+    return `${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return null
+  }
+}
+
 export default async function LoginPage({
   searchParams,
 }: {
@@ -17,6 +31,7 @@ export default async function LoginPage({
   const sp = await searchParams
   const initialRole =
     sp.role === "shopkeeper" ? "shopkeeper" : ("client" as const)
+  const nextPath = sanitizeNextPath(sp.next)
 
   return (
     <main className="relative flex min-h-svh flex-col items-center justify-center overflow-hidden bg-background">
@@ -50,7 +65,7 @@ export default async function LoginPage({
           </p>
         </div>
 
-        <LoginPanel initialRole={initialRole} />
+        <LoginPanel initialRole={initialRole} nextPath={nextPath} />
 
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           Firmar el mensaje confirma que la billetera te pertenece.

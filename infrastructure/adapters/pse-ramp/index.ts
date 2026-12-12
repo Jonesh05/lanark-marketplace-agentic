@@ -139,9 +139,14 @@ function sanitizeGatewayErrorText(raw: string | undefined | null): string | unde
 function extractEpaycoNestedError(raw: unknown): string | undefined {
   if (typeof raw === "string") return raw
   if (Array.isArray(raw)) {
-    const items = raw
-      .map((item) => extractEpaycoNestedError(item))
-      .filter((msg): msg is string => Boolean(msg))
+    const items = Array.from(
+      new Set(
+        raw
+          .map((item) => extractEpaycoNestedError(item))
+          .filter((msg): msg is string => Boolean(msg))
+          .map((msg) => msg.trim()),
+      ),
+    )
     return items.length > 0 ? items.join("; ") : undefined
   }
   if (!raw || typeof raw !== "object") return undefined
@@ -149,17 +154,22 @@ function extractEpaycoNestedError(raw: unknown): string | undefined {
   if (typeof record.errorMessage === "string") return record.errorMessage
   if (typeof record.message === "string") return record.message
   if (Array.isArray(record.errores)) {
-    const messages = record.errores
-      .map((item) => {
-        if (typeof item === "string") return item
-        if (item && typeof item === "object") {
-          const entry = item as Record<string, unknown>
-          if (typeof entry.errorMessage === "string") return entry.errorMessage
-          if (typeof entry.message === "string") return entry.message
-        }
-        return undefined
-      })
-      .filter((msg): msg is string => Boolean(msg))
+    const messages = Array.from(
+      new Set(
+        record.errores
+          .map((item) => {
+            if (typeof item === "string") return item
+            if (item && typeof item === "object") {
+              const entry = item as Record<string, unknown>
+              if (typeof entry.errorMessage === "string") return entry.errorMessage
+              if (typeof entry.message === "string") return entry.message
+            }
+            return undefined
+          })
+          .filter((msg): msg is string => Boolean(msg))
+          .map((msg) => msg.trim()),
+      ),
+    )
     if (messages.length > 0) return messages.join("; ")
   }
   if (record.errors !== undefined) {
@@ -348,7 +358,7 @@ export function getPseProviderAvailability(): PseProviderAvailability[] {
       id: "epayco_davivienda",
       label: "ePayco / Davivienda PSE",
       description:
-        "Pasarela PSE directa vía ACH Colombia respaldada por Davivienda (sin Wompi ni Bancolombia).",
+        "Pasarela PSE directa vía ACH Colombia respaldada por Davivienda (sin Wompi).",
       configured: epaycoMissing.length === 0,
       missingEnvVars: epaycoMissing,
       requiresApiCredentials: true,
@@ -357,7 +367,7 @@ export function getPseProviderAvailability(): PseProviderAvailability[] {
       id: "koywe",
       label: "Koywe PSE (Celo Directo)",
       description:
-        "Recarga pesos por PSE (ACH Colombia) directo a USDm/USDC en Celo sin pasar por Bancolombia.",
+        "Recarga pesos por PSE (ACH Colombia) directo a USDm/USDC en Celo.",
       configured: koyweMissing.length === 0,
       missingEnvVars: koyweMissing,
       requiresApiCredentials: true,

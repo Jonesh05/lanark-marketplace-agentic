@@ -1,8 +1,9 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
+import { toast } from "sonner"
 import type { Offer, Order } from "@/lib/types"
 import { formatPrice, shortAddress } from "@/lib/format"
 import {
@@ -18,6 +19,8 @@ import {
   ReleaseOrderButton,
 } from "@/components/dashboard/settle-order"
 import { PseCheckoutPanel } from "@/components/checkout/pse-checkout-panel"
+import { readPseReturn, type PseReturnContext } from "@/lib/pse-return"
+import { fulfillmentBadge, paymentBadge } from "@/lib/orders/status-presenter"
 import {
   ClientDeliveryCard,
   type ClientProfileWithDelivery,
@@ -122,48 +125,10 @@ function resolveOrderBadge(
   order: ClientOrderWithProduct,
   orderWei: bigint,
 ): UnifiedOrderBadge {
-  if (order.status === "disputed") {
-    return { label: "En disputa", tone: "destructive" }
+  if (PAYABLE_ORDER_STATUSES.has(order.status) && orderWei <= BigInt(0)) {
+    return { label: "Sin monto", tone: "neutral" }
   }
-  if (
-    order.fulfillment_status === "cancelled" ||
-    order.status === "cancelled"
-  ) {
-    return { label: "Cancelado", tone: "destructive" }
-  }
-  if (order.fulfillment_status === "rejected") {
-    return { label: "Rechazado", tone: "destructive" }
-  }
-  if (order.status === "failed") {
-    return { label: "Fallido", tone: "destructive" }
-  }
-  if (order.fulfillment_status === "delivered") {
-    return { label: "Entregado", tone: "emerald" }
-  }
-  if (order.status === "settled") {
-    return { label: "Pagado", tone: "emerald" }
-  }
-  if (order.fulfillment_status === "dispatched") {
-    return { label: "En camino", tone: "sky" }
-  }
-  if (
-    order.fulfillment_status === "preparing" ||
-    order.fulfillment_status === "accepted"
-  ) {
-    return { label: "En preparación", tone: "sky" }
-  }
-  if (order.status === "escrowed" || order.status === "confirmed") {
-    return { label: "Pago protegido", tone: "emerald" }
-  }
-  if (PAYABLE_ORDER_STATUSES.has(order.status)) {
-    return orderWei > BigInt(0)
-      ? { label: "Pendiente de pago", tone: "amber" }
-      : { label: "Sin monto", tone: "neutral" }
-  }
-  if (order.status === "submitted") {
-    return { label: "En proceso", tone: "neutral" }
-  }
-  return { label: order.status, tone: "neutral" }
+  return paymentBadge(order.status, order.payment_rail)
 }
 
 export function ClientDashboard({
@@ -182,21 +147,79 @@ export function ClientDashboard({
   const router = useRouter()
   const confirmedOrders = orders.filter((o) => PAID_ORDER_STATES.has(o.status))
   const [pseOrderId, setPseOrderId] = useState<string | null>(null)
+  const [pseReturn, setPseReturn] = useState<PseReturnContext | null>(null)
+  const [pseEntryError, setPseEntryError] = useState<string | null>(null)
+  const dismissedPseOrderRef = useRef<string | null>(null)
+  const notifiedPseOrderRef = useRef<string | null>(null)
+  const [selectedOrderId, setSelectedOrderId] = useState<string | undefined>(
+    () => confirmedOrders[0]?.id ?? orders[0]?.id,
+  )
+  const activeOrderId =
+    selectedOrderId ?? confirmedOrders[0]?.id ?? orders[0]?.id
+  const walletShort = shortAddress(profile?.primary_address)
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    const params = new URLSearchParams(window.location.search)
-    if (params.get("method") === "pse") {
-      const payId = params.get("pay")
-      const requested = payId ? orders.find((o) => o.id === payId) : undefined
-      if (requested && isOrderPayable(requested, resolveOrderWei(requested))) {
-        setPseOrderId(requested.id)
+    const context = readPseReturn(new URLSearchParams(window.location.search))
+    if (!context.isPseFlow) return
+
+    const requested = context.orderId
+      ? orders.find((order) => order.id === context.orderId)
+      : undefined
+
+    if (context.isPseReturn) {
+      // A provider return is a status page, never a new checkout attempt.
+      setPseReturn(context)
+      setPseOrderId(null)
+      if (requested) {
+        setSelectedOrderId(requested.id)
+        setPseEntryError(null)
       } else {
-        const firstPayable = orders.find((o) =>
-          isOrderPayable(o, resolveOrderWei(o)),
+        setPseEntryError(
+          context.orderId
+            ? "No encontramos el pedido asociado a este pago. Revisa tus pedidos antes de volver a intentarlo."
+            : "No pudimos identificar el pedido asociado a este pago.",
         )
-        if (firstPayable) setPseOrderId(firstPayable.id)
       }
+      return
+    }
+
+    setPseReturn(null)
+    if (!context.orderId) {
+      // Compatibility for the generic /dashboard?method=pse entry point.
+      const firstPayable = orders.find((order) =>
+        isOrderPayable(order, resolveOrderWei(order)),
+      )
+      setPseOrderId(firstPayable?.id ?? null)
+      setPseEntryError(
+        firstPayable ? null : "No tienes pedidos pendientes de pago por PSE.",
+      )
+      return
+    }
+
+    if (!requested) {
+      setPseOrderId(null)
+      setPseEntryError(
+        "No encontramos el pedido solicitado. No se abrió otro pago para evitar cobrar una orden equivocada.",
+      )
+      return
+    }
+
+    if (PAID_ORDER_STATES.has(requested.status)) {
+      setPseOrderId(null)
+      setPseEntryError(null)
+      return
+    }
+
+    if (!isOrderPayable(requested, resolveOrderWei(requested))) {
+      setPseOrderId(null)
+      setPseEntryError("Este pedido no tiene un pago PSE pendiente.")
+      return
+    }
+
+    setPseEntryError(null)
+    if (dismissedPseOrderRef.current !== requested.id) {
+      setPseOrderId(requested.id)
     }
   }, [orders])
 
@@ -207,18 +230,53 @@ export function ClientDashboard({
     ? resolveOrderWei(pseTargetOrder)
     : BigInt(0)
 
+  const trackedOrderId = pseReturn?.orderId ?? pseOrderId
+  const trackedOrder = trackedOrderId
+    ? orders.find((order) => order.id === trackedOrderId) ?? null
+    : null
+  const trackedPaid = Boolean(
+    trackedOrder && PAID_ORDER_STATES.has(trackedOrder.status),
+  )
+  const trackedPsePaid = Boolean(
+    trackedPaid && trackedOrder?.payment_rail === "pse_colombia",
+  )
+  const trackedFailed = Boolean(
+    trackedOrder &&
+      (trackedOrder.status === "failed" ||
+        trackedOrder.status === "cancelled" ||
+        trackedOrder.fulfillment_status === "rejected" ||
+        trackedOrder.fulfillment_status === "cancelled"),
+  )
+  const trackedTerminal = trackedPaid || trackedFailed
+
+  useEffect(() => {
+    if (!trackedOrderId || !trackedOrder || trackedTerminal) return
+    let attempts = 0
+    const interval = window.setInterval(() => {
+      attempts += 1
+      router.refresh()
+      if (attempts >= 20) window.clearInterval(interval)
+    }, 3000)
+    return () => window.clearInterval(interval)
+  }, [router, trackedOrder, trackedOrderId, trackedTerminal])
+
+  useEffect(() => {
+    if (pseOrderId && trackedOrder && PAID_ORDER_STATES.has(trackedOrder.status)) {
+      setPseOrderId(null)
+    }
+    if (!pseReturn?.isPseReturn || !trackedPsePaid || !trackedOrder) return
+    if (notifiedPseOrderRef.current === trackedOrder.id) return
+    notifiedPseOrderRef.current = trackedOrder.id
+    toast.success(
+      `Pago PSE confirmado · Pedido ${canonicalOrderRef(trackedOrder)} en proceso.`,
+    )
+  }, [pseOrderId, pseReturn, trackedOrder, trackedPsePaid])
+
   const settled = confirmedOrders.length
   const totalSpent = confirmedOrders.reduce(
     (s, o) => s + resolveOrderWei(o),
     BigInt(0),
   )
-
-  const [selectedOrderId, setSelectedOrderId] = useState<string | undefined>(
-    () => confirmedOrders[0]?.id ?? orders[0]?.id,
-  )
-  const activeOrderId =
-    selectedOrderId ?? confirmedOrders[0]?.id ?? orders[0]?.id
-  const walletShort = shortAddress(profile?.primary_address)
 
   return (
     <main className="mx-auto flex max-w-6xl flex-col gap-10 px-4 py-10 font-sans">
@@ -242,6 +300,65 @@ export function ClientDashboard({
           </Button>
         </div>
       </header>
+
+      {(pseReturn?.isPseReturn || pseEntryError) && (
+        <section
+          role="status"
+          aria-live="polite"
+          className={`rounded-xl border p-4 ${
+            trackedPsePaid
+              ? "border-emerald-500/30 bg-emerald-500/10"
+              : trackedFailed || pseEntryError
+                ? "border-destructive/40 bg-destructive/10"
+                : "border-border bg-card"
+          }`}
+        >
+          {pseEntryError ? (
+            <>
+              <p className="text-sm font-medium">
+                {pseReturn?.isPseReturn
+                  ? "No pudimos confirmar el retorno del pago"
+                  : "No pudimos abrir el pago PSE"}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">{pseEntryError}</p>
+            </>
+          ) : trackedPsePaid && trackedOrder ? (
+            <>
+              <p className="text-sm font-medium text-emerald-300">
+                Pago PSE confirmado · Pedido en proceso
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Tu pedido {canonicalOrderRef(trackedOrder)} ya está en proceso.
+                Te avisaremos cuando avance el despacho.
+              </p>
+            </>
+          ) : trackedPaid && trackedOrder ? (
+            <>
+              <p className="text-sm font-medium">Esta orden ya tiene un pago registrado</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Revisa el estado del pedido {canonicalOrderRef(trackedOrder)} en
+                la lista de compras.
+              </p>
+            </>
+          ) : trackedFailed || pseReturn?.sandboxOutcome === "failed" ? (
+            <>
+              <p className="text-sm font-medium">No pudimos confirmar el pago PSE</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Si el cobro aparece en tu banco, conserva la referencia y
+                contacta soporte antes de intentar otro pago.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-medium">Estamos confirmando tu pago con ePayco</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                No vuelvas a pagar. Actualizaremos esta página automáticamente
+                cuando recibamos la confirmación.
+              </p>
+            </>
+          )}
+        </section>
+      )}
 
       <section className="flex flex-wrap gap-x-12 gap-y-5 border-b border-border pb-6">
         <Stat
@@ -339,7 +456,10 @@ export function ClientDashboard({
             asDialog
             open={Boolean(pseTargetOrder)}
             onOpenChange={(isOpen) => {
-              if (!isOpen) setPseOrderId(null)
+              if (!isOpen) {
+                dismissedPseOrderRef.current = pseTargetOrder.id
+                setPseOrderId(null)
+              }
             }}
             orderId={pseTargetOrder.id}
             orderRef={canonicalOrderRef(pseTargetOrder)}
@@ -374,6 +494,9 @@ export function ClientDashboard({
               const isPaid = PAID_ORDER_STATES.has(o.status)
               const canPay = isOrderPayable(o, orderWei)
               const badge = resolveOrderBadge(o, orderWei)
+              const shipping = o.fulfillment_status && o.fulfillment_status !== "pending_review"
+                ? fulfillmentBadge(o.fulfillment_status)
+                : null
               const hasChainLinks = Boolean(escrowAddr || depositTx || releaseTx)
 
               return (
@@ -390,6 +513,7 @@ export function ClientDashboard({
                         {o.products?.title ?? "Pedido"}
                       </span>
                       <OrderStatusBadge badge={badge} />
+                      {shipping && <OrderStatusBadge badge={shipping} />}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">

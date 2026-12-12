@@ -85,6 +85,7 @@ export interface Product {
   price_USDM: number | null
   price_cop: number | null
   sku?: string | null
+  variant?: string | null
   negotiable?: boolean | null
   created_at: string
   // present when read from the public_catalog view (store brand, Rappi/Amazon style)

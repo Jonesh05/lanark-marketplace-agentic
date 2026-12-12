@@ -16,8 +16,10 @@ export const PSE_SUPPORTED_PROVIDERS = [
 export type PseRampProviderId = (typeof PSE_SUPPORTED_PROVIDERS)[number]
 
 /**
- * Strictly forbidden Colombian banking/PSP providers per platform policy:
- * NEVER integrate Wompi, Nequi, or any Bancolombia product.
+ * Strictly forbidden Colombian PSP/gateway providers per platform policy:
+ * NEVER integrate Wompi or direct Bancolombia/Nequi PSP gateways.
+ * Note: Buyers paying through ACH Colombia PSE via ePayco / Davivienda MAY
+ * select any official ACH PSE bank (including Bancolombia 1007 and Nequi 1507).
  */
 export const FORBIDDEN_BANCOLOMBIA_TERMS = [
   "wompi",
@@ -25,8 +27,9 @@ export const FORBIDDEN_BANCOLOMBIA_TERMS = [
   "nequi",
   "bancolombia_qr",
   "grupo_bancolombia",
-  "1007",
 ] as const
+
+const FORBIDDEN_BANK_GATEWAY_TERMS = ["wompi"] as const
 
 export class ForbiddenBankProviderError extends Error {
   readonly code = "bancolombia_provider_forbidden" as const
@@ -34,7 +37,7 @@ export class ForbiddenBankProviderError extends Error {
   constructor(detail?: string) {
     super(
       detail ??
-        "Proveedor o banco no permitido: LANARK no utiliza Wompi, Nequi ni productos de Bancolombia.",
+        "Pasarela no permitida: LANARK procesa PSE vía ePayco / Davivienda (ACH Colombia) y no utiliza Wompi ni pasarelas directas de Bancolombia.",
     )
     this.name = "ForbiddenBankProviderError"
   }
@@ -46,11 +49,16 @@ export interface ColombianPseBank {
 }
 
 /**
- * Official Colombian ACH/PSE participating institutions excluding Bancolombia & Nequi.
+ * Official Colombian ACH/PSE participating institutions (CENIT / ACH Colombia codes).
+ * All payments settle through LANARK's configured PSE gateway (ePayco / Davivienda).
  */
 export const COLOMBIAN_PSE_BANKS: readonly ColombianPseBank[] = [
-  { code: "1001", name: "Banco de Bogotá" },
+  { code: "1007", name: "Bancolombia" },
+  { code: "1507", name: "Nequi" },
+  { code: "1551", name: "Daviplata" },
   { code: "1051", name: "Banco Davivienda" },
+  { code: "1001", name: "Banco de Bogotá" },
+  { code: "1809", name: "Nu Colombia" },
   { code: "1013", name: "BBVA Colombia" },
   { code: "1023", name: "Banco de Occidente" },
   { code: "1002", name: "Banco Popular" },
@@ -60,27 +68,39 @@ export const COLOMBIAN_PSE_BANKS: readonly ColombianPseBank[] = [
   { code: "1006", name: "Itaú Colombia" },
   { code: "1062", name: "Banco Falabella" },
   { code: "1070", name: "Lulo Bank" },
-  { code: "1809", name: "Nu Colombia" },
+  { code: "1801", name: "Movii" },
+  { code: "1811", name: "RappiPay" },
+  { code: "1899", name: "Dale!" },
   { code: "1061", name: "Bancoomeva" },
   { code: "1059", name: "Bancamía" },
   { code: "1012", name: "Banco GNB Sudameris" },
   { code: "1040", name: "Banco Agrario" },
-  { code: "1558", name: "Daviplata" },
 ]
+
+function normalizePolicyValue(value?: string | null): string {
+  return (value ?? "")
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+}
 
 export function assertNonBancolombiaProvider(input: {
   provider?: string | null
   bankCode?: string | null
   bankName?: string | null
 }): void {
-  const joined = [input.provider ?? "", input.bankCode ?? "", input.bankName ?? ""]
-    .join(" ")
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-
+  const normalizedProvider = normalizePolicyValue(input.provider)
   for (const forbidden of FORBIDDEN_BANCOLOMBIA_TERMS) {
-    if (joined.includes(forbidden)) {
+    if (normalizedProvider.includes(forbidden)) {
+      throw new ForbiddenBankProviderError()
+    }
+  }
+
+  const normalizedBank = normalizePolicyValue(
+    `${input.bankCode ?? ""} ${input.bankName ?? ""}`,
+  )
+  for (const forbidden of FORBIDDEN_BANK_GATEWAY_TERMS) {
+    if (normalizedBank.includes(forbidden)) {
       throw new ForbiddenBankProviderError()
     }
   }

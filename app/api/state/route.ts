@@ -21,6 +21,7 @@ interface OrderStateRow {
   total_USDM_wei: string | null
   status: string
   fulfillment_status: string | null
+  payment_rail: string | null
   tx_hash: string | null
   deposit_tx_hash: string | null
   release_tx_hash: string | null
@@ -96,6 +97,7 @@ function normalizeOrderRow(raw: Record<string, unknown>): OrderStateRow {
     total_USDM_wei: resolvedPositive ?? null,
     status: String(raw.status ?? "pending"),
     fulfillment_status: (raw.fulfillment_status as string | null | undefined) ?? null,
+    payment_rail: (raw.payment_rail as string | null | undefined) ?? null,
     tx_hash: (raw.tx_hash as string | null | undefined) ?? null,
     deposit_tx_hash: (raw.deposit_tx_hash as string | null | undefined) ?? null,
     release_tx_hash: (raw.release_tx_hash as string | null | undefined) ?? null,
@@ -166,7 +168,7 @@ export async function GET() {
   const ordersQuery = supabase
     .from("orders")
     .select(
-      "id,purchase_ref,qty,amount_USDM_wei,total_USDM_wei,status,fulfillment_status,tx_hash,deposit_tx_hash,release_tx_hash,escrow_address,created_at,products(title),order_items(title_snapshot,quantity,unit_price_cents,currency,line_total_USDM_wei)",
+      "id,purchase_ref,qty,amount_USDM_wei,total_USDM_wei,status,fulfillment_status,payment_rail,tx_hash,deposit_tx_hash,release_tx_hash,escrow_address,created_at,products(title),order_items(title_snapshot,quantity,unit_price_cents,currency,line_total_USDM_wei)",
     )
     .eq(isShop ? "shopkeeper_id" : "client_id", user.id)
     .order("created_at", { ascending: false })
