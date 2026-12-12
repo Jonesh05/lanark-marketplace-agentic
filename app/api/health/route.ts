@@ -25,7 +25,7 @@ export async function GET() {
     },
     minipay: {
       mainnet: "Production runs on Celo Mainnet (chain 42220). MiniPay Developer Mode: turn testnet OFF.",
-      loadUrl: "https://lanark-marketplace-agentic.vercel.app/auth/login",
+      loadUrl: "https://www.lanarklabs.tech/auth/login",
     },
     timestamp: new Date().toISOString(),
   })

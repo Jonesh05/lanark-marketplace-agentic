@@ -19,9 +19,22 @@ import "@fontsource/instrument-serif/400-italic.css"
 import "./globals.css"
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://www.lanarklabs.tech"),
   title: "LANARK — Marketplace & Comercio Directo",
   description:
     "Explora productos de comercios independientes, compara precios publicados y organiza tus compras con el asistente de LANARK.",
+  alternates: {
+    canonical: "/",
+  },
+  openGraph: {
+    type: "website",
+    locale: "es_CO",
+    url: "https://www.lanarklabs.tech",
+    siteName: "LANARK",
+    title: "LANARK — Marketplace & Comercio Directo",
+    description:
+      "Explora productos de comercios independientes, compara precios publicados y organiza tus compras con el asistente de LANARK.",
+  },
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,

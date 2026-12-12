@@ -259,7 +259,7 @@ export async function sendSmtpMessage(
     await sendSmtpCommand(socket, "DATA", [354])
 
     const boundary = `lanark_${Date.now().toString(36)}`
-    const messageId = `<${payload.orderId ?? payload.userId}-${Date.now()}@lanark.app>`
+    const messageId = `<${payload.orderId ?? payload.userId}-${Date.now()}@lanarklabs.tech>`
     const mimeLines = [
       `From: ${cleanHeaderValue(config.from)}`,
       `To: ${cleanTo}`,

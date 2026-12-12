@@ -13,7 +13,7 @@ const queryClient = new QueryClient()
 const metadata = {
   name: "LANARK",
   description: "Compra y vende con pagos seguros en Colombia",
-  url: typeof window !== "undefined" ? window.location.origin : "https://lanark.app",
+  url: typeof window !== "undefined" ? window.location.origin : "https://www.lanarklabs.tech",
   icons: [],
 }
 
