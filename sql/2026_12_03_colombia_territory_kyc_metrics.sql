@@ -298,6 +298,7 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.checkout_cart(text);
 CREATE OR REPLACE FUNCTION public.checkout_cart(p_shipping_address text)
 RETURNS TABLE(order_id uuid, shopkeeper_id uuid, total_USDM_wei numeric, purchase_ref text)
 LANGUAGE plpgsql
@@ -486,6 +487,9 @@ BEGIN
     WHERE id = v_cart_id;
 END;
 $function$;
+
+REVOKE ALL ON FUNCTION public.checkout_cart(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.checkout_cart(text) TO authenticated, service_role;
 
 -- ============================================================================
 -- 6. DUAL PAYMENT RAIL COLUMNS & IDEMPOTENT PSE WEBHOOK LEDGER
