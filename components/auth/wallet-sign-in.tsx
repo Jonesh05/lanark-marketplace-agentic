@@ -83,7 +83,7 @@ export function WalletSignIn({
     appKit = null
   }
 
-  const { address, isConnected, connector } = useAccount()
+  const { address, isConnected, connector, chainId } = useAccount()
   const { disconnectAsync } = useDisconnect()
   const { signMessageAsync } = useSignMessage()
   const isMiniPay = useIsMiniPay()
@@ -112,7 +112,11 @@ export function WalletSignIn({
       const message = buildMessage(address, nonce)
 
       step = "sign"
-      const signature = await signMessageAsync({ message })
+      const signature = await signMessageAsync({
+        account: address,
+        connector,
+        message,
+      })
 
       // AppKit's embedded (email/social) wallet is a smart account. Its
       // connector id is "AUTH" in AppKit v1.8 (older builds used "w3mAuth").
@@ -140,6 +144,7 @@ export function WalletSignIn({
           nonce,
           role,
           kind: isSCA ? "sca" : "eoa",
+          ...(typeof chainId === "number" ? { chainId } : {}),
         }),
       })
 

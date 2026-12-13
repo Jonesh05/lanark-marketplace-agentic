@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server"
-import { verifyMessage, isAddress, getAddress } from "viem"
+import { isAddress, getAddress, type Hex } from "viem"
 import { z } from "zod"
 
 import { createRouteHandlerClient } from "@/lib/supabase/route"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { consumeNonce } from "@/lib/auth/nonce-store"
-import { CELO_CHAIN_ID, publicClient } from "@/lib/celo"
+import { verifyWalletSignature } from "@/lib/auth/verify-wallet-signature"
+import { CELO_CHAIN_ID } from "@/lib/celo"
 
 export const runtime = "nodejs"
 
@@ -16,6 +17,7 @@ const Body = z.object({
   nonce: z.string().min(8),
   role: z.enum(["client", "shopkeeper"]).default("client"),
   kind: z.enum(["guest", "sca", "eoa"]).default("eoa"),
+  chainId: z.number().int().positive().optional(),
 })
 
 /**
@@ -57,7 +59,7 @@ async function handle(req: NextRequest) {
     )
   }
 
-  const { signature, message, nonce, role, kind } = parsed
+  const { signature, message, nonce, role, kind, chainId } = parsed
 
   if (!isAddress(parsed.address)) {
     return NextResponse.json(
@@ -91,33 +93,36 @@ async function handle(req: NextRequest) {
   }
 
   // Verify the signature for EVERY account type — no kind is trusted blindly
-  // (SEC-01). EOAs verify via ECDSA; smart accounts verify on-chain through
-  // ERC-1271 / ERC-6492 (viem resolves 6492 wrappers and counterfactual
-  // deployments). A smart account whose signature cannot be proven is rejected.
-  let valid = false
-  try {
-    valid = await verifyMessage({
-      address,
-      message,
-      signature: signature as `0x${string}`,
-    })
-  } catch {
-    // Not a valid EOA signature; fall through to on-chain verification.
-  }
-  if (!valid) {
-    try {
-      const client = publicClient()
-      valid = await client.verifyMessage({
-        address,
-        message,
-        signature: signature as `0x${string}`,
-      })
-    } catch {
-      // On-chain (ERC-1271/6492) verification failed.
-    }
-  }
+  // (SEC-01). EOAs verify via local ECDSA; smart accounts verify on-chain
+  // through ERC-1271 / ERC-6492 across the wallet's chain and RPC fallbacks.
+  const sigResult = await verifyWalletSignature({
+    address,
+    message,
+    signature: signature as Hex,
+    chainId,
+    kind,
+  })
 
-  if (!valid) {
+  if (!sigResult.valid) {
+    console.warn("[wallet] signature verification failed:", {
+      address,
+      kind,
+      clientChainId: chainId ?? null,
+      sigBytes: sigResult.sigBytes,
+      isErc6492: sigResult.isErc6492,
+      rpcError: sigResult.rpcError,
+      diagnostics: sigResult.diagnostics,
+    })
+    if (sigResult.rpcError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "No se pudo verificar tu firma con la red. Intenta de nuevo en unos segundos.",
+        },
+        { status: 503 },
+      )
+    }
     return NextResponse.json(
       { ok: false, error: "Invalid signature" },
       { status: 401 },

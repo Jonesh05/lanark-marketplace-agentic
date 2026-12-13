@@ -52,4 +52,25 @@ describe("login & dev resilience guards", () => {
     const src = readFileSync(resolve(ROOT, "app/layout.tsx"), "utf8")
     assert.match(src, /<body\s+suppressHydrationWarning\b/)
   })
+
+  it("components/auth/wallet-sign-in.tsx binds signMessageAsync to account and sends chainId", () => {
+    const src = readFileSync(resolve(ROOT, "components/auth/wallet-sign-in.tsx"), "utf8")
+    assert.match(src, /const\s*\{\s*address,\s*isConnected,\s*connector,\s*chainId\s*\}\s*=\s*useAccount\(\)/)
+    assert.match(src, /signMessageAsync\(\{\s*account:\s*address,\s*connector,\s*message/)
+    assert.match(src, /typeof chainId === "number"/)
+  })
+
+  it("app/api/auth/wallet/route.ts uses multi-chain ERC-6492/1271 verifier with diagnostics and RPC fallback", () => {
+    const routeSrc = readFileSync(resolve(ROOT, "app/api/auth/wallet/route.ts"), "utf8")
+    const verifierSrc = readFileSync(
+      resolve(ROOT, "lib/auth/verify-wallet-signature.ts"),
+      "utf8",
+    )
+    assert.match(routeSrc, /verifyWalletSignature/)
+    assert.match(routeSrc, /chainId:\s*z\.number\(\)\.int\(\)\.positive\(\)\.optional\(\)/)
+    assert.match(routeSrc, /sigResult\.rpcError/)
+    assert.match(verifierSrc, /rpc\.walletconnect\.org\/v1\//)
+    assert.match(verifierSrc, /fallback\(/)
+    assert.match(verifierSrc, /ERC6492_MAGIC_SUFFIX/)
+  })
 })
