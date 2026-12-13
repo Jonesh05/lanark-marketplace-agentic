@@ -200,17 +200,23 @@
   }
 }
 
-/* Mobile shows a generous 200–260px tile and a glimpse of the next product.
-   Sparse desktop rails occupy their natural width, never empty grid columns. */
+/* Mobile shows compact Rappi-style cards (2+ products visible with a clear
+   3rd-card peek on first view) and smooth horizontal swipe; tablet/desktop
+   expand to generous upright tiles. */
 @utility rail {
   --rail-gutter: 1rem;
   --rail-bleed: var(--rail-gutter);
-  --rail-gap: 1rem;
-  --rail-cell-width: clamp(12.5rem, 68vw, 16.25rem);
+  --rail-gap: 0.625rem;
+  --rail-cell-width: clamp(8.25rem, 36vw, 9.75rem);
   min-width: 0;
+  @media (width >= 40rem) {
+    --rail-gap: 1rem;
+    --rail-cell-width: clamp(11.5rem, 24vw, 14rem);
+  }
   @media (width >= 64rem) {
     --rail-bleed: 0px;
-    --rail-gap: 1.5rem;
+    --rail-gap: 1.25rem;
+    --rail-cell-width: clamp(12.5rem, 18vw, 15rem);
   }
 }
 
@@ -224,7 +230,7 @@
   --rail-pad: max(var(--rail-bleed), 0.25rem);
   margin-inline: calc(var(--rail-pad) * -1);
   padding-inline: var(--rail-pad);
-  padding-block: 0.25rem 1.25rem;
+  padding-block: 0.25rem 1rem;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -246,7 +252,7 @@
 @utility rail-cell {
   flex: 0 0 auto;
   width: var(--rail-cell-width);
-  min-width: 12.5rem;
+  min-width: 8rem;
   max-width: 16.25rem;
   scroll-snap-align: start;
 }

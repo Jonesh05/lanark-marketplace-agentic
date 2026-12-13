@@ -152,7 +152,7 @@ export function MarketplaceHome({
                     {group.slug && <Link href={`/store/${group.slug}`} className="inline-flex min-h-11 shrink-0 items-center gap-1.5 text-sm text-accent underline underline-offset-4 lg:mt-3">Ver tienda <ArrowUpRightIcon className="size-4" /></Link>}
                   </div>
                   <div className="min-w-0">
-                    <ProductRail items={group.items} label={`Productos: ${group.name}`} showStore={false} className="min-w-0 [--rail-cell-width:clamp(11rem,58vw,13.5rem)] [--rail-gap:1rem] [--rail-bleed:0px]" />
+                    <ProductRail items={group.items} label={`Productos: ${group.name}`} showStore={false} className="min-w-0" />
                   </div>
                 </section>
               )

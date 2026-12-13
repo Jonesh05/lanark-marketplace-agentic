@@ -64,7 +64,7 @@ export function ProductTile({
           title={product.title}
           eager={eager}
           sizes={size === "rail"
-            ? "(min-width: 640px) 260px, 68vw"
+            ? "(min-width: 640px) 220px, 38vw"
             : "(min-width: 1024px) 280px, (min-width: 640px) 30vw, 50vw"}
         />
       </Link>
@@ -72,25 +72,54 @@ export function ProductTile({
       <FavoriteButton
         productId={product.id}
         productTitle={product.title}
-        className="absolute top-2.5 right-2.5 z-10"
+        className={cn(
+          "absolute z-10",
+          size === "rail"
+            ? "top-1.5 right-1.5 sm:top-2.5 sm:right-2.5"
+            : "top-2.5 right-2.5",
+        )}
       />
 
-      <div className="flex flex-1 flex-col pt-3">
-        <h3 className="catalog-product-name line-clamp-2 min-h-10 font-sans text-sm leading-5 font-medium tracking-tight text-foreground sm:text-[15px]">
+      <div className={cn("flex flex-1 flex-col", size === "rail" ? "pt-2 sm:pt-3" : "pt-3")}>
+        <h3
+          className={cn(
+            "catalog-product-name line-clamp-2 font-sans font-medium tracking-tight text-foreground",
+            size === "rail"
+              ? "min-h-8 text-xs leading-4 sm:min-h-10 sm:text-[15px] sm:leading-5"
+              : "min-h-10 text-sm leading-5 sm:text-[15px]",
+          )}
+        >
           {product.title}
         </h3>
-        <p className="catalog-price-slot mt-1.5 flex flex-wrap items-baseline gap-x-1.5 font-sans tabular-nums">
+        <p
+          className={cn(
+            "catalog-price-slot flex flex-wrap items-baseline gap-x-1 font-sans tabular-nums",
+            size === "rail" ? "mt-1 sm:mt-1.5 sm:gap-x-1.5" : "mt-1.5 gap-x-1.5",
+          )}
+        >
           {hasPrice ? (
             <>
-              <span className="tile-price font-semibold tracking-tight text-foreground">{price}</span>
-              <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{displayCurrency}</span>
+              <span
+                className={cn(
+                  "tile-price font-semibold tracking-tight text-foreground",
+                  size === "rail" && "text-sm! sm:text-lg!",
+                )}
+              >
+                {price}
+              </span>
+              <span className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase sm:text-[11px]">{displayCurrency}</span>
             </>
           ) : (
-            <span className="text-sm leading-5 font-medium text-muted-foreground">{price}</span>
+            <span className="text-xs leading-4 font-medium text-muted-foreground sm:text-sm sm:leading-5">{price}</span>
           )}
         </p>
 
-        <div className="mt-2 mb-3 flex flex-col gap-1">
+        <div
+          className={cn(
+            "flex flex-col gap-1",
+            size === "rail" ? "mt-1 mb-2 sm:mt-2 sm:mb-3" : "mt-2 mb-3",
+          )}
+        >
           {showStore && (
             <div className="min-w-0">
               {storeName && product.store_slug ? (
@@ -125,7 +154,12 @@ export function ProductTile({
           <button
             type="button"
             disabled
-            className="mt-auto min-h-10 w-full rounded-lg border border-border/80 bg-muted/20 px-3 text-sm font-medium text-muted-foreground"
+            className={cn(
+              "mt-auto w-full rounded-lg border border-border/80 bg-muted/20 font-medium text-muted-foreground",
+              size === "rail"
+                ? "min-h-9 px-2.5 text-xs sm:min-h-10 sm:px-3 sm:text-sm"
+                : "min-h-10 px-3 text-sm",
+            )}
           >
             {availability}
           </button>
@@ -134,7 +168,12 @@ export function ProductTile({
             productId={product.id}
             productTitle={product.title}
             storeSlug={product.store_slug}
-            className="catalog-add relative z-10 mt-auto min-h-10 w-full rounded-lg! border-accent! bg-accent! px-3.5! py-2! font-sans! text-sm! font-semibold! tracking-normal! text-accent-foreground! normal-case! shadow-sm transition-colors hover:bg-accent/90! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className={cn(
+              "catalog-add relative z-10 mt-auto w-full rounded-lg! border-accent! bg-accent! font-sans! font-semibold! tracking-normal! text-accent-foreground! normal-case! shadow-sm transition-colors hover:bg-accent/90! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+              size === "rail"
+                ? "min-h-9 px-2.5! py-1.5! text-xs! sm:min-h-10 sm:px-3.5! sm:py-2! sm:text-sm!"
+                : "min-h-10 px-3.5! py-2! text-sm!",
+            )}
           />
         )}
       </div>
