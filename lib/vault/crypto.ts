@@ -49,6 +49,16 @@ export function getVaultMasterKey(): Buffer {
     )
   }
 
+  // Fallback to VAULT_SERVER_SECRET (derived deterministically to 32 bytes)
+  // so environments that already set VAULT_SERVER_SECRET work consistently.
+  const vaultSecret = process.env.VAULT_SERVER_SECRET?.trim()
+  if (vaultSecret && vaultSecret.length >= 16) {
+    return crypto
+      .createHash("sha256")
+      .update(`lanark:vault:aes256gcm:v1:${vaultSecret}`)
+      .digest()
+  }
+
   // Fail closed in live production runtime — never silently encrypt PII with a public fallback key.
   if (
     process.env.NODE_ENV === "production" &&

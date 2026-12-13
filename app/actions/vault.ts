@@ -325,7 +325,13 @@ export async function saveDeliveryVaultProfile(rawInput: unknown) {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Error inesperado en bóveda"
     console.error("[delivery_vault] saveDeliveryVaultProfile exception:", message)
-    return { ok: false as const, error: message }
+    const isConfigError = message.includes("LANARK_VAULT_ENCRYPTION_KEY")
+    return {
+      ok: false as const,
+      error: isConfigError
+        ? "La bóveda segura de entregas no está configurada en el servidor. Contacta a soporte."
+        : "No pudimos guardar tu dirección en la bóveda segura. Intenta de nuevo.",
+    }
   }
 }
 

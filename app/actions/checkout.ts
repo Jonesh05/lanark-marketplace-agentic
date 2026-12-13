@@ -270,7 +270,12 @@ export async function checkoutCart(
 
   const checkoutStartedAt = new Date(Date.now() - 5_000).toISOString()
   let rpcData: unknown = null
-  let rpcError: { message: string; code?: string | null } | null = null
+  let rpcError: {
+    message: string
+    code?: string | null
+    details?: string | null
+    hint?: string | null
+  } | null = null
   try {
     const res = await supabase.rpc("checkout_cart", {
       p_shipping_address: address,
@@ -338,6 +343,9 @@ export async function checkoutCart(
     } else {
       console.error("[checkout] checkout_cart rpc failed:", {
         code: rpcError.code ?? "UNKNOWN",
+        message: rpcError.message,
+        details: rpcError.details ?? null,
+        hint: rpcError.hint ?? null,
       })
       return {
         ok: false as const,
