@@ -5,6 +5,7 @@ import { getAddress, isAddress, parseUnits, type Address } from "viem"
 import { createClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { productUSDM } from "@/lib/pricing"
+import { resolveEffectiveProductPricing } from "@/domain/value-objects/promotional-pricing"
 import { USDMWeiToHuman } from "@/lib/celo"
 import { formatCopm } from "@/lib/currency"
 import {
@@ -60,6 +61,8 @@ interface ProductRow {
   owner_id: string | null
   title: string
   price_cents: number | null
+  compare_at_price_cents?: number | null
+  promo_ends_at?: string | null
   price_USDM: number | string | null
   currency: string | null
   stock: number | null
@@ -154,11 +157,24 @@ export async function POST(req: Request): Promise<NextResponse> {
     const { productId, quantity, shippingAddress, municipality } = parsed.data
 
     // 4. Load active product and enforce stock + no self-buy
-    const { data: product, error: productErr } = await admin
+    let product: ProductRow | null = null
+    let productErr: { code?: string | null; message?: string | null } | null = null
+    const fullProductRes = await admin
       .from("products")
-      .select("id, owner_id, title, price_cents, price_USDM, currency, stock, active")
+      .select("id, owner_id, title, price_cents, compare_at_price_cents, promo_ends_at, price_USDM, currency, stock, active")
       .eq("id", productId)
       .maybeSingle<ProductRow>()
+    product = fullProductRes.data
+    productErr = fullProductRes.error
+    if (productErr && (productErr.code === "42703" || productErr.code === "PGRST204")) {
+      const legacyProductRes = await admin
+        .from("products")
+        .select("id, owner_id, title, price_cents, price_USDM, currency, stock, active")
+        .eq("id", productId)
+        .maybeSingle<ProductRow>()
+      product = legacyProductRes.data
+      productErr = legacyProductRes.error
+    }
 
     if (productErr || !product || product.active === false) {
       return NextResponse.json(
@@ -205,10 +221,17 @@ export async function POST(req: Request): Promise<NextResponse> {
       )
     }
 
-    // 5. Compute canonical USDm wei + COPm display amount
+    // 5. Compute canonical USDm wei + COPm display amount (honoring promo expiration)
     const currency = product.currency ?? "COP"
-    const unitPriceCents = typeof product.price_cents === "number" ? product.price_cents : 0
-    const unitUsdm = productUSDM(unitPriceCents, currency, product.price_USDM)
+    const rawUnitPriceCents = typeof product.price_cents === "number" ? product.price_cents : 0
+    const effectivePricing = resolveEffectiveProductPricing({
+      priceCents: rawUnitPriceCents,
+      compareAtPriceCents: product.compare_at_price_cents,
+      promoEndsAt: product.promo_ends_at,
+      priceUSDM: product.price_USDM,
+    })
+    const unitPriceCents = effectivePricing.priceCents
+    const unitUsdm = productUSDM(unitPriceCents, currency, effectivePricing.priceUSDM)
     if (!Number.isFinite(unitUsdm) || unitUsdm <= 0) {
       return NextResponse.json(
         {

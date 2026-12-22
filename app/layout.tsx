@@ -84,7 +84,7 @@ export default function RootLayout({
               <MobileBottomNav />
             </CartProvider>
           </FavoritesProvider>
-          <Toaster theme="dark" position="bottom-right" />
+          <Toaster theme="dark" position="top-right" />
         </ThemeProvider>
         {process.env.NODE_ENV === "production" && <Analytics />}
       </body>

@@ -170,13 +170,40 @@ SELECT
   p.brand,
   p.rating,
   CASE
-    WHEN p.promo_ends_at IS NOT NULL AND p.promo_ends_at <= now() THEN NULL
+    WHEN p.promo_ends_at IS NOT NULL AND p.promo_ends_at <= now() THEN NULL::numeric(5,2)
     ELSE p.discount_percentage
   END AS discount_percentage,
   p.tags,
-  p.price_cop,
-  p."price_USDM",
-  p.price_cusd,
+  CASE
+    WHEN p.promo_ends_at IS NOT NULL
+      AND p.promo_ends_at <= now()
+      AND p.compare_at_price_cents IS NOT NULL
+      AND p.compare_at_price_cents > p.price_cents
+    THEN (p.compare_at_price_cents / 100.0)::numeric(12,2)
+    ELSE p.price_cop
+  END AS price_cop,
+  CASE
+    WHEN p.promo_ends_at IS NOT NULL
+      AND p.promo_ends_at <= now()
+      AND p.compare_at_price_cents IS NOT NULL
+      AND p.compare_at_price_cents > p.price_cents
+    THEN (CASE
+      WHEN p.currency = 'USD' THEN (p.compare_at_price_cents / 100.0)
+      ELSE (p.compare_at_price_cents / 400000.0)
+    END)::numeric
+    ELSE p."price_USDM"
+  END AS "price_USDM",
+  CASE
+    WHEN p.promo_ends_at IS NOT NULL
+      AND p.promo_ends_at <= now()
+      AND p.compare_at_price_cents IS NOT NULL
+      AND p.compare_at_price_cents > p.price_cents
+    THEN (CASE
+      WHEN p.currency = 'USD' THEN (p.compare_at_price_cents / 100.0)
+      ELSE (p.compare_at_price_cents / 400000.0)
+    END)::numeric(12,2)
+    ELSE p.price_cusd
+  END AS price_cusd,
   p.created_at,
   COALESCE(p.store_id, s.id) AS store_id,
   p.shopkeeper_id,
@@ -312,5 +339,288 @@ ALTER TABLE public.product_media_import_jobs ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS media_jobs_owner_all ON public.product_media_import_jobs;
 CREATE POLICY media_jobs_owner_all ON public.product_media_import_jobs
   FOR ALL USING (shopkeeper_id = auth.uid()) WITH CHECK (shopkeeper_id = auth.uid());
+
+-- =====================================================================
+-- 5. AUTHORITATIVE CHECKOUT_CART RPC (HONORS PROMO EXPIRATION AT CHECKOUT)
+--    - Reverts expired promo_ends_at to compare_at_price_cents inside the
+--      same transaction that locks products and inserts orders / order_items.
+--    - Preserves progressive onboarding ('live') store check.
+--    - Never trusts stale cart_items.unit_price_cents or expired price_USDM.
+-- =====================================================================
+CREATE OR REPLACE FUNCTION public.checkout_cart(p_shipping_address text)
+RETURNS TABLE(order_id uuid, shopkeeper_id uuid, total_USDM_wei numeric, purchase_ref text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_uid             uuid := auth.uid();
+  v_cart_id         uuid;
+  v_grp             RECORD;
+  v_item            RECORD;
+  v_order_id        uuid;
+  v_total           numeric(78,0);
+  v_qty             integer;
+  v_ref             text;
+  v_price_wei       numeric(78,0);
+  v_eff_cents       integer;
+  v_promo_expired   boolean;
+  v_curr            text;
+  v_store_country   text;
+  v_store_kyc       text;
+  v_store_stage     text;
+  v_territory_state text;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'not_authenticated';
+  END IF;
+
+  SELECT id INTO v_cart_id FROM public.carts
+    WHERE user_id = v_uid AND status = 'open'
+    FOR UPDATE;
+  IF v_cart_id IS NULL THEN
+    RAISE EXCEPTION 'empty_cart';
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.cart_items WHERE cart_id = v_cart_id) THEN
+    RAISE EXCEPTION 'empty_cart';
+  END IF;
+
+  FOR v_grp IN
+    SELECT ci.shopkeeper_id AS sk
+    FROM public.cart_items ci
+    WHERE ci.cart_id = v_cart_id
+    GROUP BY ci.shopkeeper_id
+    ORDER BY ci.shopkeeper_id
+  LOOP
+    IF v_grp.sk = v_uid THEN
+      RAISE EXCEPTION 'self_purchase_forbidden';
+    END IF;
+
+    SELECT
+      COALESCE(
+        s.country_code,
+        CASE WHEN lower(trim(COALESCE(s.country, ''))) = 'colombia' THEN 'CO' ELSE NULLIF(trim(s.country), '') END,
+        'CO'
+      ),
+      s.kyc_status,
+      s.onboarding_stage,
+      COALESCE(tc.status, 'BLOCKED_COMPLIANCE')
+      INTO v_store_country, v_store_kyc, v_store_stage, v_territory_state
+    FROM public.stores s
+    LEFT JOIN public.territory_compliance_configs tc
+      ON tc.country_code = COALESCE(
+        s.country_code,
+        CASE WHEN lower(trim(COALESCE(s.country, ''))) = 'colombia' THEN 'CO' ELSE NULLIF(trim(s.country), '') END,
+        'CO'
+      )
+    WHERE s.owner_id = v_grp.sk
+      AND s.active = true
+    LIMIT 1;
+
+    IF FOUND THEN
+      IF NOT (
+        v_store_kyc IS NULL
+        OR v_store_kyc = 'verified'
+        OR (v_store_kyc = 'pending_review' AND v_store_stage = 'live')
+      ) THEN
+        RAISE EXCEPTION 'store_kyc_unverified:%', v_grp.sk;
+      END IF;
+      IF v_territory_state IS DISTINCT FROM 'ACTIVE' THEN
+        RAISE EXCEPTION 'territory_blocked:%', COALESCE(v_store_country, 'UNKNOWN');
+      END IF;
+    END IF;
+
+    v_total := 0;
+    v_qty   := 0;
+
+    FOR v_item IN
+      SELECT ci.product_id, ci.quantity,
+             ci.unit_price_cents, ci.currency,
+             p."price_USDM"             AS p_usdm_exact,
+             p.price_cusd               AS p_cusd_legacy,
+             p.price_cents              AS p_price_cents,
+             p.compare_at_price_cents   AS p_compare_at_price_cents,
+             p.promo_ends_at            AS p_promo_ends_at,
+             p.currency                 AS p_currency,
+             p.stock                    AS p_stock,
+             p.active                   AS p_active
+      FROM public.cart_items ci
+      JOIN public.products p ON p.id = ci.product_id
+      WHERE ci.cart_id = v_cart_id
+        AND ci.shopkeeper_id IS NOT DISTINCT FROM v_grp.sk
+      ORDER BY ci.product_id ASC
+      FOR UPDATE OF p
+    LOOP
+      IF v_item.quantity IS NULL OR v_item.quantity <= 0
+         OR NOT v_item.p_active
+         OR v_item.p_stock < v_item.quantity THEN
+        RAISE EXCEPTION 'insufficient_stock:%', v_item.product_id;
+      END IF;
+
+      UPDATE public.products
+        SET stock = stock - v_item.quantity
+        WHERE id = v_item.product_id;
+
+      v_promo_expired := (
+        v_item.p_promo_ends_at IS NOT NULL
+        AND v_item.p_promo_ends_at <= now()
+        AND v_item.p_compare_at_price_cents IS NOT NULL
+        AND v_item.p_compare_at_price_cents > v_item.p_price_cents
+      );
+
+      v_eff_cents := CASE
+        WHEN v_promo_expired THEN v_item.p_compare_at_price_cents
+        ELSE COALESCE(NULLIF(v_item.p_price_cents, 0), v_item.unit_price_cents)
+      END;
+      v_curr := COALESCE(NULLIF(v_item.p_currency, ''), NULLIF(v_item.currency, ''), 'COP');
+
+      IF NOT v_promo_expired
+         AND COALESCE(v_item.p_usdm_exact, v_item.p_cusd_legacy) IS NOT NULL
+         AND COALESCE(v_item.p_usdm_exact, v_item.p_cusd_legacy) > 0 THEN
+        v_price_wei := (COALESCE(v_item.p_usdm_exact, v_item.p_cusd_legacy) * 1000000000000000000)::numeric(78,0);
+      ELSIF v_curr = 'USD' THEN
+        v_price_wei := (v_eff_cents::numeric * 10000000000000000)::numeric(78,0);
+      ELSIF v_curr = 'COP' THEN
+        v_price_wei := (v_eff_cents::numeric * 1000000000000000000 / 400000)::numeric(78,0);
+      ELSE
+        v_price_wei := 0;
+      END IF;
+
+      IF v_price_wei IS NULL OR v_price_wei <= 0 THEN
+        RAISE EXCEPTION 'unpriced_product:%', v_item.product_id;
+      END IF;
+
+      v_total := v_total + (v_price_wei * v_item.quantity);
+      v_qty   := v_qty   + v_item.quantity;
+    END LOOP;
+
+    v_ref := 'LNK-' || to_char(now(), 'YYMMDD') || '-' ||
+             upper(substr(md5(random()::text), 1, 6));
+
+    INSERT INTO public.orders (
+      client_id, shopkeeper_id, source, status, qty,
+      amount_USDM_wei, total_USDM_wei, shipping_address, purchase_ref,
+      payment_rail, protocol_fee_bps
+    ) VALUES (
+      v_uid, v_grp.sk, 'direct', 'preinscribed', v_qty,
+      v_total, v_total, p_shipping_address, v_ref,
+      'celo_onchain', 100
+    ) RETURNING id INTO v_order_id;
+
+    INSERT INTO public.order_items (
+      order_id, product_id, shopkeeper_id, title_snapshot, quantity,
+      unit_price_cents, currency, unit_price_USDM_wei, line_total_USDM_wei
+    )
+    SELECT
+      v_order_id,
+      ci.product_id,
+      ci.shopkeeper_id,
+      p.title,
+      ci.quantity,
+      CASE
+        WHEN p.promo_ends_at IS NOT NULL
+          AND p.promo_ends_at <= now()
+          AND p.compare_at_price_cents IS NOT NULL
+          AND p.compare_at_price_cents > p.price_cents
+        THEN p.compare_at_price_cents
+        ELSE COALESCE(NULLIF(p.price_cents, 0), ci.unit_price_cents)
+      END,
+      COALESCE(NULLIF(p.currency, ''), NULLIF(ci.currency, ''), 'COP'),
+      CASE
+        WHEN NOT (
+          p.promo_ends_at IS NOT NULL
+          AND p.promo_ends_at <= now()
+          AND p.compare_at_price_cents IS NOT NULL
+          AND p.compare_at_price_cents > p.price_cents
+        )
+        AND COALESCE(p."price_USDM", p.price_cusd) IS NOT NULL
+        AND COALESCE(p."price_USDM", p.price_cusd) > 0
+          THEN (COALESCE(p."price_USDM", p.price_cusd) * 1000000000000000000)::numeric(78,0)
+        WHEN COALESCE(NULLIF(p.currency, ''), NULLIF(ci.currency, ''), 'COP') = 'USD'
+          THEN (
+            CASE
+              WHEN p.promo_ends_at IS NOT NULL
+                AND p.promo_ends_at <= now()
+                AND p.compare_at_price_cents IS NOT NULL
+                AND p.compare_at_price_cents > p.price_cents
+              THEN p.compare_at_price_cents
+              ELSE COALESCE(NULLIF(p.price_cents, 0), ci.unit_price_cents)
+            END::numeric * 10000000000000000
+          )::numeric(78,0)
+        WHEN COALESCE(NULLIF(p.currency, ''), NULLIF(ci.currency, ''), 'COP') = 'COP'
+          THEN (
+            CASE
+              WHEN p.promo_ends_at IS NOT NULL
+                AND p.promo_ends_at <= now()
+                AND p.compare_at_price_cents IS NOT NULL
+                AND p.compare_at_price_cents > p.price_cents
+              THEN p.compare_at_price_cents
+              ELSE COALESCE(NULLIF(p.price_cents, 0), ci.unit_price_cents)
+            END::numeric * 1000000000000000000 / 400000
+          )::numeric(78,0)
+        ELSE 0
+      END,
+      CASE
+        WHEN NOT (
+          p.promo_ends_at IS NOT NULL
+          AND p.promo_ends_at <= now()
+          AND p.compare_at_price_cents IS NOT NULL
+          AND p.compare_at_price_cents > p.price_cents
+        )
+        AND COALESCE(p."price_USDM", p.price_cusd) IS NOT NULL
+        AND COALESCE(p."price_USDM", p.price_cusd) > 0
+          THEN (COALESCE(p."price_USDM", p.price_cusd) * 1000000000000000000 * ci.quantity)::numeric(78,0)
+        WHEN COALESCE(NULLIF(p.currency, ''), NULLIF(ci.currency, ''), 'COP') = 'USD'
+          THEN (
+            CASE
+              WHEN p.promo_ends_at IS NOT NULL
+                AND p.promo_ends_at <= now()
+                AND p.compare_at_price_cents IS NOT NULL
+                AND p.compare_at_price_cents > p.price_cents
+              THEN p.compare_at_price_cents
+              ELSE COALESCE(NULLIF(p.price_cents, 0), ci.unit_price_cents)
+            END::numeric * 10000000000000000 * ci.quantity
+          )::numeric(78,0)
+        WHEN COALESCE(NULLIF(p.currency, ''), NULLIF(ci.currency, ''), 'COP') = 'COP'
+          THEN (
+            CASE
+              WHEN p.promo_ends_at IS NOT NULL
+                AND p.promo_ends_at <= now()
+                AND p.compare_at_price_cents IS NOT NULL
+                AND p.compare_at_price_cents > p.price_cents
+              THEN p.compare_at_price_cents
+              ELSE COALESCE(NULLIF(p.price_cents, 0), ci.unit_price_cents)
+            END::numeric * 1000000000000000000 / 400000 * ci.quantity
+          )::numeric(78,0)
+        ELSE 0
+      END
+    FROM public.cart_items ci
+    JOIN public.products p ON p.id = ci.product_id
+    WHERE ci.cart_id = v_cart_id
+      AND ci.shopkeeper_id IS NOT DISTINCT FROM v_grp.sk;
+
+    INSERT INTO public.order_events (order_id, actor_id, event_type, payload)
+    VALUES (v_order_id, v_uid, 'created',
+            jsonb_build_object(
+              'status', 'preinscribed',
+              'source', 'direct',
+              'total_USDM_wei', v_total::text
+            ));
+
+    order_id       := v_order_id;
+    shopkeeper_id  := v_grp.sk;
+    total_USDM_wei := v_total;
+    purchase_ref   := v_ref;
+    RETURN NEXT;
+  END LOOP;
+
+  UPDATE public.carts SET status = 'ordered', updated_at = now()
+    WHERE id = v_cart_id;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.checkout_cart(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.checkout_cart(text) TO authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';

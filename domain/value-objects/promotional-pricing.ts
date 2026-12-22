@@ -160,3 +160,54 @@ export function resolveProductDiscountDisplay(input: {
     compareAtPriceCents: compareAt,
   }
 }
+
+export interface EffectiveProductPricing {
+  readonly priceCents: number
+  readonly compareAtPriceCents: number | null
+  readonly discountPercentage: number | null
+  readonly priceUSDM: number | string | null
+  readonly isExpiredPromo: boolean
+}
+
+/**
+ * Resolves the authoritative price to charge in cart/checkout/x402 at read time.
+ * If `promoEndsAt` has expired and `compareAtPriceCents > priceCents`, reverts
+ * `priceCents` to `compareAtPriceCents` and clears `priceUSDM` so callers derive
+ * USDm wei from the reverted regular price instead of a stale discounted column.
+ */
+export function resolveEffectiveProductPricing(input: {
+  priceCents: number
+  compareAtPriceCents?: number | null
+  discountPercentage?: number | null
+  promoEndsAt?: string | null
+  priceUSDM?: number | string | null
+  now?: Date
+}): EffectiveProductPricing {
+  const { priceCents, compareAtPriceCents, discountPercentage, promoEndsAt, priceUSDM } = input
+  const hasAnchor =
+    typeof compareAtPriceCents === "number" &&
+    Number.isFinite(compareAtPriceCents) &&
+    compareAtPriceCents > priceCents
+
+  if (promoEndsAt && hasAnchor) {
+    const endsMs = Date.parse(promoEndsAt)
+    const nowMs = (input.now ?? new Date()).getTime()
+    if (Number.isFinite(endsMs) && endsMs <= nowMs) {
+      return {
+        priceCents: compareAtPriceCents,
+        compareAtPriceCents: null,
+        discountPercentage: null,
+        priceUSDM: null,
+        isExpiredPromo: true,
+      }
+    }
+  }
+
+  return {
+    priceCents,
+    compareAtPriceCents: hasAnchor ? compareAtPriceCents : null,
+    discountPercentage: discountPercentage ?? null,
+    priceUSDM: priceUSDM ?? null,
+    isExpiredPromo: false,
+  }
+}

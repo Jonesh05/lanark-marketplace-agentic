@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { createRouteHandlerClient } from '@/lib/supabase/route'
 import { productUnitPriceWeiStr } from '@/lib/pricing'
 import { evaluateCartQuantity, MAX_CART_LINE_QUANTITY } from '@/domain/value-objects/cart-quantity'
+import { resolveEffectiveProductPricing } from '@/domain/value-objects/promotional-pricing'
 
 export const runtime = 'nodejs'
 
@@ -26,6 +27,9 @@ const GENERIC = 'No pudimos actualizar tu carrito. Intenta de nuevo.'
 interface ProductRow {
   id: string
   price_cents: number
+  compare_at_price_cents?: number | null
+  discount_percentage?: number | null
+  promo_ends_at?: string | null
   currency: string
   price_USDM?: number | string | null
   price_cusd?: number | string | null
@@ -147,12 +151,19 @@ export async function POST(req: NextRequest) {
       )
 
     const rawPriceUSDM = product.price_USDM ?? product.price_cusd ?? null
+    const effective = resolveEffectiveProductPricing({
+      priceCents: product.price_cents,
+      compareAtPriceCents: product.compare_at_price_cents,
+      discountPercentage: product.discount_percentage,
+      promoEndsAt: product.promo_ends_at,
+      priceUSDM: rawPriceUSDM,
+    })
     let unitWei = '0'
     try {
       unitWei = productUnitPriceWeiStr(
-        product.price_cents,
+        effective.priceCents,
         product.currency,
-        rawPriceUSDM,
+        effective.priceUSDM,
       )
     } catch {
       unitWei = '0'
@@ -200,7 +211,7 @@ export async function POST(req: NextRequest) {
         .from('cart_items')
         .update({
           quantity: nextQty,
-          unit_price_cents: product.price_cents,
+          unit_price_cents: effective.priceCents,
           unit_price_USDM_wei: unitWei,
           updated_at: nowIso,
         })
@@ -213,7 +224,7 @@ export async function POST(req: NextRequest) {
             .from('cart_items')
             .update({
               quantity: nextQty,
-              unit_price_cents: product.price_cents,
+              unit_price_cents: effective.priceCents,
               unit_price_cusd_wei: unitWei,
               updated_at: nowIso,
             })
@@ -243,7 +254,7 @@ export async function POST(req: NextRequest) {
       product_id,
       shopkeeper_id: product.shopkeeper_id,
       quantity,
-      unit_price_cents: product.price_cents,
+      unit_price_cents: effective.priceCents,
       currency: product.currency,
     }
 
@@ -350,9 +361,16 @@ export async function PUT(req: NextRequest) {
     }
 
     const rawPriceUSDM = product.price_USDM ?? product.price_cusd ?? null
+    const effective = resolveEffectiveProductPricing({
+      priceCents: product.price_cents,
+      compareAtPriceCents: product.compare_at_price_cents,
+      discountPercentage: product.discount_percentage,
+      promoEndsAt: product.promo_ends_at,
+      priceUSDM: rawPriceUSDM,
+    })
     let unitWei = '0'
     try {
-      unitWei = productUnitPriceWeiStr(product.price_cents, product.currency, rawPriceUSDM)
+      unitWei = productUnitPriceWeiStr(effective.priceCents, product.currency, effective.priceUSDM)
     } catch {
       unitWei = '0'
     }
@@ -368,7 +386,7 @@ export async function PUT(req: NextRequest) {
       .from('cart_items')
       .update({
         quantity: decision.kind === 'set' ? decision.quantity : quantity,
-        unit_price_cents: product.price_cents,
+        unit_price_cents: effective.priceCents,
         unit_price_USDM_wei: unitWei,
         updated_at: nowIso,
       })
@@ -381,7 +399,7 @@ export async function PUT(req: NextRequest) {
           .from('cart_items')
           .update({
             quantity: decision.kind === 'set' ? decision.quantity : quantity,
-            unit_price_cents: product.price_cents,
+            unit_price_cents: effective.priceCents,
             unit_price_cusd_wei: unitWei,
             updated_at: nowIso,
           })

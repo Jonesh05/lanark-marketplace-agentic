@@ -7,6 +7,7 @@ const jiti = createJiti(fileURLToPath(import.meta.url), { alias: { "@": process.
 const {
   computePromotionalPrice,
   resolveProductDiscountDisplay,
+  resolveEffectiveProductPricing,
   floorCopCentsToStep,
 } = jiti("../domain/value-objects/promotional-pricing.ts")
 
@@ -77,5 +78,39 @@ describe("Domain: PromotionalPricing (Shopkeeper Discounts & Ley 1480 SIC)", () 
       resolveProductDiscountDisplay({ priceCents: 2_550_000, compareAtPriceCents: 2_550_000 }).hasDiscount,
       false,
     )
+  })
+
+  it("reverts expired promotions to anchor compare_at_price_cents and clears stale priceUSDM for checkout", () => {
+    const active = resolveEffectiveProductPricing({
+      priceCents: 2_550_000,
+      compareAtPriceCents: 3_000_000,
+      discountPercentage: 15,
+      promoEndsAt: "2027-01-01T00:00:00Z",
+      priceUSDM: "6.375",
+      now: new Date("2026-12-20T00:00:00Z"),
+    })
+    assert.deepEqual(active, {
+      priceCents: 2_550_000,
+      compareAtPriceCents: 3_000_000,
+      discountPercentage: 15,
+      priceUSDM: "6.375",
+      isExpiredPromo: false,
+    })
+
+    const expired = resolveEffectiveProductPricing({
+      priceCents: 2_550_000,
+      compareAtPriceCents: 3_000_000,
+      discountPercentage: 15,
+      promoEndsAt: "2026-12-19T00:00:00Z",
+      priceUSDM: "6.375",
+      now: new Date("2026-12-20T00:00:00Z"),
+    })
+    assert.deepEqual(expired, {
+      priceCents: 3_000_000,
+      compareAtPriceCents: null,
+      discountPercentage: null,
+      priceUSDM: null,
+      isExpiredPromo: true,
+    })
   })
 })

@@ -58,8 +58,13 @@ export function EditProductDialog({ product }: { product: Product }) {
     compareAtPriceCents: product.compare_at_price_cents,
     promoEndsAt: product.promo_ends_at,
   })
-  const initialNormalCents = activeDiscount.hasDiscount && activeDiscount.compareAtPriceCents
-    ? activeDiscount.compareAtPriceCents
+  const hasAnchorPrice =
+    typeof product.compare_at_price_cents === "number" &&
+    product.compare_at_price_cents > product.price_cents
+  // Preserve the anchor regular price even if a promotion already expired, so
+  // editing the product never turns an expired promo price into the base price.
+  const initialNormalCents = hasAnchorPrice
+    ? (product.compare_at_price_cents as number)
     : product.price_cents
 
   const [imageUrl, setImageUrl] = useState(product.image_url ?? "")
@@ -68,6 +73,27 @@ export function EditProductDialog({ product }: { product: Product }) {
   const [discountText, setDiscountText] = useState(
     activeDiscount.hasDiscount ? String(activeDiscount.discountPct) : "",
   )
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (nextOpen && !open) {
+      const nextCurrency = product.currency ?? "COP"
+      const nextActive = resolveProductDiscountDisplay({
+        priceCents: product.price_cents,
+        compareAtPriceCents: product.compare_at_price_cents,
+        promoEndsAt: product.promo_ends_at,
+      })
+      const nextAnchor =
+        typeof product.compare_at_price_cents === "number" &&
+        product.compare_at_price_cents > product.price_cents
+          ? product.compare_at_price_cents
+          : product.price_cents
+      setImageUrl(product.image_url ?? "")
+      setCurrency(nextCurrency)
+      setPriceText(formatEditablePrice(nextAnchor, nextCurrency))
+      setDiscountText(nextActive.hasDiscount ? String(nextActive.discountPct) : "")
+    }
+    setOpen(nextOpen)
+  }
 
   const promoPreview = useMemo(() => {
     const cleanPrice = currency === "COP"
@@ -112,7 +138,7 @@ export function EditProductDialog({ product }: { product: Product }) {
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <button
           className="flex h-11 w-11 items-center justify-center rounded border border-border/60 bg-card/40 text-muted-foreground transition hover:bg-accent/10 hover:text-accent"
