@@ -28,7 +28,13 @@ export interface SmartWallet {
   created_at: string
 }
 
-export type StoreKycStatus = "pending" | "under_review" | "verified" | "rejected"
+export type StoreKycStatus =
+  | "pending"
+  | "pending_review"
+  | "under_review"
+  | "verified"
+  | "rejected"
+  | "restricted"
 
 export type PaymentRail = "celo_onchain" | "pse_colombia"
 
@@ -43,6 +49,9 @@ export interface Store {
   country: string | null
   country_code?: string | null
   kyc_status?: StoreKycStatus | null
+  onboarding_stage?: string | null
+  celo_rail_status?: string | null
+  fiat_split_status?: string | null
   city?: string | null
   neighborhood?: string | null
   business_rubro?: string | null
@@ -70,6 +79,8 @@ export interface Product {
   description: string | null
   image_url: string | null
   price_cents: number
+  compare_at_price_cents?: number | null
+  promo_ends_at?: string | null
   currency: string
   settle_token: string
   stock: number
@@ -86,6 +97,8 @@ export interface Product {
   price_cop: number | null
   sku?: string | null
   variant?: string | null
+  subcategory?: string | null
+  season_tag?: string | null
   negotiable?: boolean | null
   created_at: string
   // present when read from the public_catalog view (store brand, Rappi/Amazon style)

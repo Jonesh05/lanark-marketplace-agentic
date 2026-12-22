@@ -712,7 +712,7 @@ export async function dispatchOrderWithNotification(rawInput: unknown) {
 
     // Strict Anti-IDOR: only the assigned shopkeeper may dispatch the order
     if (order.shopkeeper_id !== user.id) {
-      return { ok: false as const, error: "Acceso denegado (Anti-IDOR): este pedido no pertenece a tu tienda" }
+      return { ok: false as const, error: "Acceso denegado: este pedido no pertenece a tu tienda" }
     }
 
     if (order.fulfillment_status === "delivered") {
@@ -859,7 +859,7 @@ export async function verifyOrderReceptionPin(rawInput: unknown) {
     if (order.shopkeeper_id !== user.id) {
       return {
         ok: false as const,
-        error: "Acceso denegado (Anti-IDOR): este pedido no pertenece a tu tienda",
+        error: "Acceso denegado: este pedido no pertenece a tu tienda",
       }
     }
 

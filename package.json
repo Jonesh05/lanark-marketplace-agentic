@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "tsc --noEmit",
+    "lint:design": "node scripts/design-lint.mjs",
     "test": "node --test 'test/**/*.test.mjs' lib/pricing.test.mjs"
   },
   "dependencies": {

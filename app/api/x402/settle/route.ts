@@ -119,7 +119,17 @@ async function resolveX402OrderContext(orderId: string): Promise<X402ContextResu
     )
   }
 
-  if (callerUserId && callerUserId !== order.client_id) {
+  if (!callerUserId) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { ok: false, error: "unauthorized", message: "Debes iniciar sesión para liquidar esta orden." },
+        { status: 401 },
+      ),
+    }
+  }
+
+  if (callerUserId !== order.client_id) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -402,7 +412,7 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("[x402/settle] unhandled error:", err)
     return NextResponse.json(
-      { ok: false, error: "internal_error", details: err instanceof Error ? err.message : String(err) },
+      { ok: false, error: "internal_error" },
       { status: 500 },
     )
   }

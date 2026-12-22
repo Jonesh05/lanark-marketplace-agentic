@@ -155,17 +155,17 @@ function RailEnd({
       href={href}
       aria-label={`${copy.store.rail.seeAllLead} ${total} ${copy.store.products}: ${label}`}
       className={cn(
-        "group/end flex h-full min-h-64 flex-col items-start justify-center border-l border-border px-6 focus-visible:-outline-offset-2",
+        "group/end flex h-full min-h-48 flex-col items-start justify-center rounded-xl border border-border/60 bg-card/40 px-4 transition-colors hover:border-foreground/30 hover:bg-card focus-visible:-outline-offset-2",
         FOCUS_RING,
       )}
     >
-      <span className="micro-label">{copy.store.rail.seeAllLead}</span>
-      <span className="mt-3 font-sans text-2xl font-medium text-foreground">
+      <span className="text-xs text-muted-foreground">Catálogo completo</span>
+      <span className="mt-1.5 font-sans text-lg font-semibold tabular-nums text-foreground">
         {total} {copy.store.products}
       </span>
-      <span className="mt-4 flex items-center gap-2 text-sm text-muted-foreground transition-colors group-hover/end:text-accent">
-        Explorar todo
-        <ArrowRight aria-hidden strokeWidth={1.5} className="h-4 w-4" />
+      <span className="mt-3 flex items-center gap-1.5 text-xs font-medium text-accent">
+        Ver tienda
+        <ArrowRight aria-hidden strokeWidth={1.5} className="h-3.5 w-3.5" />
       </span>
     </Link>
   )
@@ -245,7 +245,7 @@ export function ProductRail({
       <Rail {...shell}>
         <ul
           role="list"
-          style={{ "--catalog-count": Math.min(items.length, 4) } as CSSProperties}
+          style={{ "--catalog-count": Math.min(items.length, 6) } as CSSProperties}
           className={cn(
             "catalog-grid pb-5",
             lead,

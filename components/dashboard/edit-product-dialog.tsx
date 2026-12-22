@@ -1,8 +1,8 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { useMemo, useRef, useState, useTransition } from "react"
 import { toast } from "sonner"
-import { Pencil } from "lucide-react"
+import { Pencil, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -24,14 +24,92 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { updateProduct } from "@/app/actions/products"
+import {
+  computePromotionalPrice,
+  MAX_SHOPKEEPER_DISCOUNT_PCT,
+  MIN_DISPLAY_DISCOUNT_PCT,
+  resolveProductDiscountDisplay,
+} from "@/domain/value-objects/promotional-pricing"
+import { formatPrice } from "@/lib/format"
 import type { Product } from "@/lib/types"
+
+function formatEditablePrice(cents: number, currency: string): string {
+  if (currency.toUpperCase() === "COP") {
+    return String(Math.round(cents / 100))
+  }
+  return (cents / 100).toFixed(2)
+}
+
+function toDateInputValue(iso: string | null | undefined): string {
+  if (!iso) return ""
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(iso)
+  return match ? match[1] : ""
+}
 
 export function EditProductDialog({ product }: { product: Product }) {
   const [open, setOpen] = useState(false)
   const [pending, startTransition] = useTransition()
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
-  // Convert cents to display value
-  const priceDisplay = (product.price_cents / 100).toFixed(2)
+  const currentCurrency = product.currency ?? "COP"
+  const activeDiscount = resolveProductDiscountDisplay({
+    priceCents: product.price_cents,
+    compareAtPriceCents: product.compare_at_price_cents,
+    promoEndsAt: product.promo_ends_at,
+  })
+  const initialNormalCents = activeDiscount.hasDiscount && activeDiscount.compareAtPriceCents
+    ? activeDiscount.compareAtPriceCents
+    : product.price_cents
+
+  const [imageUrl, setImageUrl] = useState(product.image_url ?? "")
+  const [currency, setCurrency] = useState(currentCurrency)
+  const [priceText, setPriceText] = useState(formatEditablePrice(initialNormalCents, currentCurrency))
+  const [discountText, setDiscountText] = useState(
+    activeDiscount.hasDiscount ? String(activeDiscount.discountPct) : "",
+  )
+
+  const promoPreview = useMemo(() => {
+    const cleanPrice = currency === "COP"
+      ? Number(priceText.replace(/[.\s$,]/g, ""))
+      : Number(priceText.replace(/[,\s$]/g, ""))
+    const pct = Number(discountText.trim())
+    if (!Number.isFinite(cleanPrice) || cleanPrice <= 0 || !Number.isInteger(pct) || pct < MIN_DISPLAY_DISCOUNT_PCT || pct > MAX_SHOPKEEPER_DISCOUNT_PCT) {
+      return null
+    }
+    try {
+      return computePromotionalPrice({
+        basePriceCents: Math.round(cleanPrice * 100),
+        discountPercent: pct,
+        currency,
+      })
+    } catch {
+      return null
+    }
+  }, [priceText, discountText, currency])
+
+  async function handlePhotoUpload(file: File | undefined) {
+    if (!file) return
+    setUploadingPhoto(true)
+    try {
+      const fd = new FormData()
+      fd.append("kind", "product")
+      fd.append("file", file)
+      const res = await fetch("/api/store/upload", { method: "POST", body: fd })
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null
+      if (!res.ok || !body?.ok || !body.url) {
+        toast.error(body?.error ?? "No pudimos subir la fotografía.")
+        return
+      }
+      setImageUrl(body.url)
+      toast.success("Fotografía actualizada.")
+    } catch {
+      toast.error("Error de red al subir la fotografía.")
+    } finally {
+      setUploadingPhoto(false)
+      if (fileInputRef.current) fileInputRef.current.value = ""
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -44,11 +122,11 @@ export function EditProductDialog({ product }: { product: Product }) {
           <Pencil className="h-3.5 w-3.5" />
         </button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-serif text-2xl">Editar producto</DialogTitle>
           <DialogDescription>
-            Actualiza el precio, las unidades o la información que verán tus compradores.
+            Actualiza precio normal, descuento promocional, unidades o fotografía del producto.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -68,57 +146,114 @@ export function EditProductDialog({ product }: { product: Product }) {
           <input type="hidden" name="active_present" value="1" />
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="title" className="text-[11px] uppercase tracking-widest text-muted-foreground">
+            <Label htmlFor={`edit-title-${product.id}`} className="text-xs text-muted-foreground">
               Nombre del producto
             </Label>
-            <Input id="title" name="title" defaultValue={product.title} maxLength={120} />
+            <Input id={`edit-title-${product.id}`} name="title" defaultValue={product.title} maxLength={120} />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-cat-${product.id}`} className="text-xs text-muted-foreground">
+                Categoría
+              </Label>
+              <Input
+                id={`edit-cat-${product.id}`}
+                name="category"
+                defaultValue={product.category ?? ""}
+                maxLength={80}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-sub-${product.id}`} className="text-xs text-muted-foreground">
+                Subcategoría
+              </Label>
+              <Input
+                id={`edit-sub-${product.id}`}
+                name="subcategory"
+                defaultValue={product.subcategory ?? ""}
+                maxLength={80}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`edit-season-${product.id}`} className="text-xs text-muted-foreground">
+                Temporada
+              </Label>
+              <Input
+                id={`edit-season-${product.id}`}
+                name="season_tag"
+                defaultValue={product.season_tag ?? ""}
+                maxLength={60}
+              />
+            </div>
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="description" className="text-[11px] uppercase tracking-widest text-muted-foreground">
+            <Label htmlFor={`edit-desc-${product.id}`} className="text-xs text-muted-foreground">
               Descripción
             </Label>
             <Textarea
-              id="description"
+              id={`edit-desc-${product.id}`}
               name="description"
-              rows={3}
+              rows={2}
               defaultValue={product.description ?? ""}
               maxLength={800}
             />
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="image_url" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-              Enlace a la fotografía
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={`edit-img-${product.id}`} className="text-xs text-muted-foreground">
+              Fotografía del producto
             </Label>
-            <Input
-              id="image_url"
-              name="image_url"
-              type="url"
-              defaultValue={product.image_url ?? ""}
-              placeholder="https://…"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="sr-only"
+                onChange={(e) => void handlePhotoUpload(e.target.files?.[0])}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={uploadingPhoto}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-10 shrink-0 gap-2 text-xs"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingPhoto ? "Subiendo…" : "Subir foto"}
+              </Button>
+              <Input
+                id={`edit-img-${product.id}`}
+                name="image_url"
+                type="url"
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                placeholder="https://…"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="price" className="text-[11px] uppercase tracking-widest text-muted-foreground">
-                Precio
+              <Label htmlFor={`edit-price-${product.id}`} className="text-xs text-muted-foreground">
+                Precio normal
               </Label>
               <Input
-                id="price"
+                id={`edit-price-${product.id}`}
                 name="price"
                 inputMode="decimal"
-                defaultValue={priceDisplay}
+                value={priceText}
+                onChange={(e) => setPriceText(e.target.value)}
                 className="font-mono"
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="currency" className="text-[11px] uppercase tracking-widest text-muted-foreground">
+              <Label htmlFor={`edit-currency-${product.id}`} className="text-xs text-muted-foreground">
                 Moneda
               </Label>
-              <Select name="currency" defaultValue={product.currency ?? "COP"}>
-                <SelectTrigger id="currency" className="font-mono">
+              <Select name="currency" value={currency} onValueChange={setCurrency}>
+                <SelectTrigger id={`edit-currency-${product.id}`} className="font-mono">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -128,11 +263,11 @@ export function EditProductDialog({ product }: { product: Product }) {
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="stock" className="text-[11px] uppercase tracking-widest text-muted-foreground">
+              <Label htmlFor={`edit-stock-${product.id}`} className="text-xs text-muted-foreground">
                 Unidades
               </Label>
               <Input
-                id="stock"
+                id={`edit-stock-${product.id}`}
                 name="stock"
                 type="number"
                 min={0}
@@ -142,17 +277,65 @@ export function EditProductDialog({ product }: { product: Product }) {
             </div>
           </div>
 
+          <div className="rounded-lg border border-border/70 bg-card/40 p-3.5">
+            <p className="text-xs font-medium text-foreground">Descuento promocional</p>
+            <div className="mt-2.5 grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor={`edit-discount-${product.id}`} className="text-xs text-muted-foreground">
+                  Porcentaje (%)
+                </Label>
+                <Input
+                  id={`edit-discount-${product.id}`}
+                  name="discount_percentage"
+                  type="number"
+                  min={0}
+                  max={MAX_SHOPKEEPER_DISCOUNT_PCT}
+                  step={1}
+                  placeholder="0 para quitar"
+                  value={discountText}
+                  onChange={(e) => setDiscountText(e.target.value)}
+                  className="font-mono"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor={`edit-promo-ends-${product.id}`} className="text-xs text-muted-foreground">
+                  Válido hasta
+                </Label>
+                <Input
+                  id={`edit-promo-ends-${product.id}`}
+                  name="promo_ends_at"
+                  type="date"
+                  defaultValue={toDateInputValue(product.promo_ends_at)}
+                  className="font-mono"
+                />
+              </div>
+            </div>
+            {promoPreview?.compareAtPriceCents && promoPreview.discountPercentage && (
+              <div className="mt-3 flex flex-wrap items-baseline gap-2 border-t border-border/50 pt-2.5 text-sm tabular-nums">
+                <span className="font-semibold text-foreground">
+                  {formatPrice(promoPreview.priceCents, currency)}
+                </span>
+                <span className="text-xs text-muted-foreground line-through">
+                  {formatPrice(promoPreview.compareAtPriceCents, currency)}
+                </span>
+                <span className="rounded bg-foreground px-1.5 py-0.5 font-mono text-[11px] font-semibold text-background">
+                  -{promoPreview.discountPercentage}%
+                </span>
+              </div>
+            )}
+          </div>
+
           <div className="flex items-center justify-between rounded-lg border border-border/60 bg-card/40 px-4 py-3">
             <div className="flex flex-col gap-0.5">
               <span className="text-sm">Producto publicado</span>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 Visible para compradores al activar esta opción.
               </span>
             </div>
             <Switch name="active" aria-label="Publicar producto" defaultChecked={product.active} />
           </div>
 
-          <Button type="submit" disabled={pending} className="h-11">
+          <Button type="submit" disabled={pending || uploadingPhoto} className="h-11">
             {pending ? "Guardando…" : "Guardar cambios"}
           </Button>
         </form>

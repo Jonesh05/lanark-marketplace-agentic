@@ -33,6 +33,13 @@ import {
   buildMerchantActivationPipeline,
   LANARK_TRANSPARENT_ECONOMICS,
 } from "@/domain/value-objects/merchant-activation-agent"
+import {
+  applyCatalogFilterSlots,
+  buildMarketplaceCatalogUrl,
+  buildStoreCatalogUrl,
+  CATALOG_SORT_OPTIONS,
+  type CatalogFilterSlots,
+} from "@/domain/value-objects/catalog-filter-slots"
 
 // ============================================================================
 // BigInt & Stream Serialization Sanitizer
@@ -993,15 +1000,50 @@ export function buildTools(deps: AgentDeps) {
       inputSchema: z.object({
         query: z.string().nullable(),
         maxPrice: z.number().nullable().describe("Max price in the listing's native currency."),
+        minPrice: z.number().nullable().optional().describe("Optional minimum price in COP."),
         category: z.string().nullable(),
         brand: z.string().nullable(),
+        storeSlug: z.string().nullable().optional().describe("Optional store slug to scope results to a single merchant."),
+        onSale: z.boolean().nullable().optional().describe("Optional: true to return only discounted items."),
+        sort: z.enum(CATALOG_SORT_OPTIONS).nullable().optional().describe("Optional sort order matching storefront filter slots."),
         limit: z.number().int().min(1).max(20).default(8),
         offset: z.number().int().min(0).optional().describe("0-based pagination offset."),
       }),
-      execute: async ({ query, maxPrice, category, brand, limit, offset }) => {
+      execute: async ({ query, maxPrice, minPrice, category, brand, storeSlug, onSale, sort, limit, offset }) => {
         const scope: CatalogSearchScope = "purchasable"
         const safeOffset =
           typeof offset === "number" && Number.isInteger(offset) && offset >= 0 ? offset : 0
+        const cleanedStoreSlug = storeSlug?.trim() || undefined
+        const filterSlots: CatalogFilterSlots = {
+          q: query?.trim() || undefined,
+          category: category?.trim() || undefined,
+          store: cleanedStoreSlug,
+          onSale: onSale ? true : undefined,
+          minPriceCop: typeof minPrice === "number" && minPrice > 0 ? Math.round(minPrice) : undefined,
+          maxPriceCop: typeof maxPrice === "number" && maxPrice > 0 ? Math.round(maxPrice) : undefined,
+          sort: sort ?? undefined,
+        }
+        const storefrontUrl = cleanedStoreSlug
+          ? buildStoreCatalogUrl(cleanedStoreSlug, filterSlots)
+          : buildMarketplaceCatalogUrl(filterSlots)
+        const applyExtraSlots = (rows: ProductDbRow[]): ProductDbRow[] => {
+          const storeScoped = cleanedStoreSlug
+            ? rows.filter((r) => (r.store_slug ?? "").trim().toLowerCase() === cleanedStoreSlug.toLowerCase())
+            : rows
+          if (!onSale && !minPrice && (!sort || sort === "relevance")) return storeScoped
+          return applyCatalogFilterSlots(
+            storeScoped.map((r) => ({
+              ...r,
+              price_cents: Number(r.price_cents ?? 0),
+              stock: Number(r.stock ?? 0),
+            })),
+            {
+              onSale: onSale ? true : undefined,
+              minPriceCop: filterSlots.minPriceCop,
+              sort: filterSlots.sort,
+            },
+          ) as unknown as ProductDbRow[]
+        }
 
         await log({
           step: "decide",
@@ -1119,12 +1161,15 @@ export function buildTools(deps: AgentDeps) {
           }
 
           const totalMatches = matchedRows.length
-          const pagedRows = matchedRows.slice(safeOffset, safeOffset + limit)
+          const slotFiltered = applyExtraSlots(matchedRows)
+          const effectiveTotal =
+            cleanedStoreSlug || onSale || minPrice ? slotFiltered.length : totalMatches
+          const pagedRows = slotFiltered.slice(safeOffset, safeOffset + limit)
           const items = pagedRows.map(mapProductRow)
           const returned = items.length
-          const hasMore = safeOffset + returned < totalMatches
+          const hasMore = safeOffset + returned < effectiveTotal
           const noMatch =
-            totalMatches === 0 &&
+            effectiveTotal === 0 &&
             (matchMode === "exact_uuid" || usedTokenSearch)
 
           await log({
@@ -1137,7 +1182,7 @@ export function buildTools(deps: AgentDeps) {
               limit,
               offset: safeOffset,
             },
-            receipt: { count: returned, totalMatches },
+            receipt: { count: returned, totalMatches: effectiveTotal },
             status: "ok",
             message: null,
           })
@@ -1146,11 +1191,12 @@ export function buildTools(deps: AgentDeps) {
             ok: true,
             items,
             returned,
-            totalMatches,
+            totalMatches: effectiveTotal,
             hasMore,
             offset: safeOffset,
             limit,
             scope,
+            storefrontUrl,
             ...(matchMode ? { matchMode } : {}),
             ...(hasMore
               ? {
@@ -1512,7 +1558,9 @@ export function buildTools(deps: AgentDeps) {
         }
 
         const rawRows = (data ?? []) as ProductDbRow[]
-        const filteredRows = usedSearchText ? rawRows : filterFallbackCategoryBrand(rawRows)
+        const filteredRows = applyExtraSlots(
+          usedSearchText ? rawRows : filterFallbackCategoryBrand(rawRows),
+        )
 
         let pagedRows: ProductDbRow[]
         let totalMatches: number
@@ -1704,6 +1752,38 @@ export function buildTools(deps: AgentDeps) {
         }
         const updates: Record<string, unknown> = {}
         const changes: Record<string, { from: unknown; to: unknown }> = {}
+        const priceChanged =
+          priceCents !== null && priceCents !== undefined && priceCents !== existing.price_cents
+        const currencyChanged =
+          currency !== null && currency !== undefined && currency !== existing.currency
+        if (priceChanged || currencyChanged) {
+          // Shopkeeper price governance: the AI assistant never mutates live prices
+          // silently. It returns a structured proposal for explicit merchant approval
+          // in the dashboard so prices and price_USDM remain 100% owner-controlled.
+          const proposedCents = priceCents ?? existing.price_cents
+          const proposedCurrency = currency ?? existing.currency
+          await log({
+            step: "confirm",
+            kind: "update_product",
+            resource: `product:${productId}`,
+            status: "ok",
+            message: "Price change requires explicit shopkeeper confirmation in dashboard.",
+          })
+          return sanitizeToolOutput({
+            ok: true,
+            requiresMerchantConfirmation: true,
+            productId,
+            message:
+              "Solo el comerciante puede confirmar cambios de precio directamente desde el panel de inventario. Se generó la propuesta para tu aprobación.",
+            proposal: {
+              productId,
+              currentPriceCents: existing.price_cents,
+              proposedPriceCents: proposedCents,
+              currentCurrency: existing.currency,
+              proposedCurrency,
+            },
+          })
+        }
         if (title !== null && title !== undefined && title !== existing.title) {
           updates.title = title
           changes.title = { from: existing.title, to: title }
@@ -1711,14 +1791,6 @@ export function buildTools(deps: AgentDeps) {
         if (description !== null && description !== undefined && description !== existing.description) {
           updates.description = description
           changes.description = { from: existing.description, to: description }
-        }
-        if (priceCents !== null && priceCents !== undefined && priceCents !== existing.price_cents) {
-          updates.price_cents = priceCents
-          changes.price_cents = { from: existing.price_cents, to: priceCents }
-        }
-        if (currency !== null && currency !== undefined && currency !== existing.currency) {
-          updates.currency = currency
-          changes.currency = { from: existing.currency, to: currency }
         }
         if (stock !== null && stock !== undefined && stock !== existing.stock) {
           updates.stock = stock
@@ -2061,11 +2133,21 @@ export function buildTools(deps: AgentDeps) {
           return sanitizeToolOutput({ error: "You can only delete your own products." })
         }
         if (hardDelete) {
-          const { error } = await deps.supabase.from("products").delete().eq("id", productId)
-          if (error) {
-            await log({ step: "error", kind: "delete_product", resource: `product:${productId}`, status: "failed", message: error.message })
-            return sanitizeToolOutput({ error: safeMessage(error.message) })
-          }
+          await log({
+            step: "confirm",
+            kind: "delete_product",
+            resource: `product:${productId}`,
+            status: "ok",
+            message: "Permanent deletion requires explicit shopkeeper confirmation.",
+          })
+          return sanitizeToolOutput({
+            ok: true,
+            requiresMerchantConfirmation: true,
+            productId,
+            message:
+              "El asistente solo puede pausar publicaciones. Para eliminar permanentemente un producto, confírmalo desde tu panel de inventario.",
+            proposal: { productId, action: "hard_delete" },
+          })
         } else {
           const { error } = await deps.supabase.from("products").update({ active: false }).eq("id", productId)
           if (error) {

@@ -57,6 +57,7 @@ type NumericWeiField = bigint | string | number | null | undefined
 interface PseOrderRow {
   id: string
   client_id: string | null
+  shopkeeper_id?: string | null
   status: string
   purchase_ref: string | null
   total_USDM_wei?: NumericWeiField
@@ -353,7 +354,7 @@ export async function POST(req: Request) {
     // Query orders with tolerant fallback for legacy *_cusd_wei schemas
     const primaryQuery = await admin
       .from("orders")
-      .select("id, client_id, status, purchase_ref, total_USDM_wei, amount_USDM_wei")
+      .select("id, client_id, shopkeeper_id, status, purchase_ref, total_USDM_wei, amount_USDM_wei")
       .eq("id", parsed.data.orderId)
       .maybeSingle<PseOrderRow>()
 
@@ -363,7 +364,7 @@ export async function POST(req: Request) {
     if (orderErr && isMissingColumnError(orderErr)) {
       const legacyQuery = await admin
         .from("orders")
-        .select("id, client_id, status, purchase_ref, total_cusd_wei, amount_cusd_wei")
+        .select("id, client_id, shopkeeper_id, status, purchase_ref, total_cusd_wei, amount_cusd_wei")
         .eq("id", parsed.data.orderId)
         .maybeSingle<PseOrderRow>()
       order = legacyQuery.data
@@ -532,6 +533,17 @@ export async function POST(req: Request) {
       )
     }
 
+    let splitReceiverMerchantId: string | null = null
+    if (order.shopkeeper_id) {
+      const { data: merchantStore } = await admin
+        .from("stores")
+        .select("epayco_merchant_id")
+        .eq("owner_id", order.shopkeeper_id)
+        .eq("active", true)
+        .maybeSingle<{ epayco_merchant_id?: string | null }>()
+      splitReceiverMerchantId = merchantStore?.epayco_merchant_id?.trim() || null
+    }
+
     const result = await adapter.initiatePseOnRamp({
       orderId: order.id,
       orderRef,
@@ -540,7 +552,9 @@ export async function POST(req: Request) {
       bankCode: parsed.data.bankCode,
       bankName: parsed.data.bankName,
       copAmount,
+      netOrderCop: feeBreakdown.netOrderCop,
       usdmAmount,
+      splitReceiverMerchantId,
       payerEmail: parsed.data.payerEmail,
       payerDocumentType: parsed.data.payerDocumentType,
       payerDocumentNumber: parsed.data.payerDocumentNumber,

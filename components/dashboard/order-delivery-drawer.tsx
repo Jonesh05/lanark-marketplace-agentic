@@ -343,13 +343,13 @@ export function OrderDeliveryDrawer({
             {pending ? (
               <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/60 bg-card/40 py-8 text-xs text-muted-foreground">
                 <Loader2 className="h-5 w-5 animate-spin text-accent" />
-                <span>Verificando permisos Anti-IDOR y descifrando bóveda…</span>
+                <span>Verificando permisos y cargando datos de entrega…</span>
               </div>
             ) : errorReason === "unauthorized" ? (
               <div className="flex flex-col items-center gap-2.5 rounded-xl border border-destructive/40 bg-destructive/10 p-5 text-center">
                 <ShieldAlert className="h-6 w-6 text-destructive" />
                 <p className="text-sm font-medium text-foreground">
-                  Acceso bloqueado por protección Anti-IDOR
+                  Acceso restringido para este pedido
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {errorMsg ??
@@ -654,9 +654,9 @@ export function OrderDeliveryDrawer({
             <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-muted/10 p-3.5">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-                  Link de Cobro Directo · PayBox (x402)
+                  Enlace de cobro directo · Celo
                 </span>
-                <span className="font-mono text-[10px] text-accent">0% comisión</span>
+                <span className="font-mono text-[10px] text-accent">$0 red bancaria</span>
               </div>
               <p className="text-xs text-muted-foreground">
                 Comparte este enlace con el comprador o su agente para liquidar el pedido al instante.

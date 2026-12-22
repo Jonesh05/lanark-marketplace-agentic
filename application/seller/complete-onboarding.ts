@@ -1666,7 +1666,7 @@ async function persistSimplePlatformKyc(
         celoRailStatus: "inactive",
         fiatSplitStatus: "inactive",
         warning:
-          "Guardamos tu comercio, pero la verificación automática KYC requiere la clave de servicio del servidor (SUPABASE_SERVICE_ROLE_KEY). Tu tienda quedó pendiente de verificación.",
+          "Guardamos tu comercio. La validación automática quedó pendiente de confirmación y tu tienda se activará en cuanto se complete.",
       }
     }
 
@@ -1693,7 +1693,7 @@ async function persistSimplePlatformKyc(
       celoRailStatus: "inactive",
       fiatSplitStatus: existingStore?.epaycoMerchantId ? "active" : "inactive",
       warning:
-        "Recibimos tu validación KYC, pero la activación en vivo de tu tienda quedó en revisión hasta habilitar la clave de servicio del servidor.",
+        "Recibimos tu validación de identidad. Tu tienda quedó en revisión breve y se activará en cuanto se confirme el registro.",
     }
   }
 

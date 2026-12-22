@@ -183,8 +183,8 @@ export function PwaInstallBanner() {
           </div>
           <div className="min-w-0 flex-1 space-y-1.5">
             <p className="text-xs leading-relaxed text-zinc-200">
-              Para instalar LANARK como App en tu iPhone: toca Compartir [⎋] y
-              luego &apos;Agregar a inicio&apos; [➕]
+              Para instalar LANARK en tu iPhone: toca Compartir y luego
+              &apos;Agregar a inicio&apos;.
             </p>
             <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
               <span className="inline-flex items-center gap-1">

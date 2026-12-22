@@ -2,6 +2,7 @@ import { z } from "zod"
 import { formatUnits } from "viem"
 import { USDM_DECIMALS } from "@/lib/celo"
 import { productUnitPriceWei } from "@/lib/pricing"
+import { computePromotionalPrice } from "@/domain/value-objects/promotional-pricing"
 import type { CatalogImportRow } from "./schema"
 import type { CatalogImportErrorCode, CatalogImportTotals, CatalogPreviewRow } from "./types"
 
@@ -18,6 +19,8 @@ export const existingCatalogProductSchema = z.object({
   description: z.string().nullable(),
   image_url: z.string().nullable().optional(),
   thumbnail_url: z.string().nullable().optional(),
+  subcategory: z.string().nullable().optional(),
+  season_tag: z.string().nullable().optional(),
 })
 
 export type ExistingCatalogProduct = z.infer<typeof existingCatalogProductSchema>
@@ -39,7 +42,12 @@ export interface CatalogUpsertRecord {
   negotiable: boolean
   category: string | null
   description: string | null
+  image_url: string | null
   store_id?: string
+  compare_at_price_cents?: number | null
+  discount_percentage?: number | null
+  subcategory?: string | null
+  season_tag?: string | null
 }
 
 export interface PlannedCatalogRow {
@@ -49,13 +57,19 @@ export interface PlannedCatalogRow {
   published: boolean
   negotiable: boolean
   category: string | null
+  subcategory: string | null
+  seasonTag: string | null
   description: string | null
+  imageUrl: string | null
+  effectivePriceCents: number
+  compareAtPriceCents: number | null
+  discountPercentage: number | null
 }
 
 /**
  * Decides, per row, what the product ends up with. A blank cell never changes
- * a product's published state, category or description. All imported products
- * use fixed prices, including existing products with a legacy negotiable flag.
+ * a product's published state, category, description, or image. All imported
+ * products use fixed prices, including existing products with a legacy negotiable flag.
  */
 export function planCatalogImport(
   rows: ReadonlyArray<CatalogImportRow>,
@@ -63,13 +77,32 @@ export function planCatalogImport(
 ): PlannedCatalogRow[] {
   return rows.map((row) => {
     const existing = existingBySku.get(row.sku) ?? null
+    const discountPct = row.discountPercentage ?? 0
+    const promo =
+      discountPct > 0
+        ? computePromotionalPrice({
+            basePriceCents: row.priceCents,
+            discountPercent: discountPct,
+            currency: "COP",
+          })
+        : {
+            priceCents: row.priceCents,
+            compareAtPriceCents: null,
+            discountPercentage: null,
+          }
     return {
       row,
       existing,
       published: row.published ?? existing?.active ?? NEW_PRODUCT_DEFAULTS.published,
       negotiable: false,
       category: row.category ?? existing?.category ?? null,
+      subcategory: row.subcategory ?? existing?.subcategory ?? null,
+      seasonTag: row.seasonTag ?? existing?.season_tag ?? null,
       description: row.description ?? existing?.description ?? null,
+      imageUrl: row.imageUrl ?? existing?.image_url ?? null,
+      effectivePriceCents: promo.priceCents,
+      compareAtPriceCents: promo.compareAtPriceCents,
+      discountPercentage: promo.discountPercentage,
     }
   })
 }
@@ -77,26 +110,49 @@ export function planCatalogImport(
 export function buildCatalogUpsertRecords(
   plan: ReadonlyArray<PlannedCatalogRow>,
   owner: { shopkeeperId: string; storeId: string | null },
+  options: { includeExtendedColumns?: boolean } = {},
 ): CatalogUpsertRecord[] {
   // Preserve the exported parameter shape, but fail closed for legacy null callers.
   const storeId = owner.storeId
   if (!storeId) throw new Error("store_required")
+  const includeExtended =
+    options.includeExtendedColumns ??
+    plan.some(
+      (item) =>
+        item.compareAtPriceCents !== null ||
+        item.discountPercentage !== null ||
+        item.subcategory !== null ||
+        item.seasonTag !== null,
+    )
+
   return plan.map((item) => {
     const record: CatalogUpsertRecord = {
       shopkeeper_id: owner.shopkeeperId,
       sku: item.row.sku,
       title: item.row.name,
-      price_cents: item.row.priceCents,
+      price_cents: item.effectivePriceCents,
       // Checkout prioritizes this column. Use canonical wei, not display rounding,
       // to keep its value consistent with the newly imported COP price.
-      price_USDM: formatUnits(productUnitPriceWei(item.row.priceCents, "COP", null), USDM_DECIMALS),
+      price_USDM: formatUnits(
+        productUnitPriceWei(item.effectivePriceCents, "COP", null),
+        USDM_DECIMALS,
+      ),
       currency: "COP",
       stock: item.row.stock,
       active: item.published,
       negotiable: false,
       category: item.category,
       description: item.description,
+      image_url: item.imageUrl,
       store_id: storeId,
+      ...(includeExtended
+        ? {
+            compare_at_price_cents: item.compareAtPriceCents,
+            discount_percentage: item.discountPercentage,
+            subcategory: item.subcategory,
+            season_tag: item.seasonTag,
+          }
+        : {}),
     }
     return record
   })

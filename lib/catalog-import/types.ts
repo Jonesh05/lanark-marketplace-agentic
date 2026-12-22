@@ -52,6 +52,12 @@ export type CatalogPreviewResult =
 
 export type CatalogAuditOutcome = { ok: true } | { ok: false; error: "audit_failed" }
 
+export interface PendingMediaImportJob {
+  productId: string
+  sku: string
+  sourceUrl: string
+}
+
 export type CatalogCommitResult =
   | {
       ok: true
@@ -63,6 +69,7 @@ export type CatalogCommitResult =
       /** Compatibility field: successful imports always link to a verified owned store. */
       storeLinked: boolean
       audit: CatalogAuditOutcome
+      pendingMediaJobs?: PendingMediaImportJob[]
     }
   | { ok: false; error: CatalogImportErrorCode; rows?: CatalogPreviewRow[]; diagnostic?: string }
 

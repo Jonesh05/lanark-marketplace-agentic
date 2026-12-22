@@ -26,14 +26,16 @@
   --secondary-foreground: oklch(0.965 0.005 264);
   --muted: oklch(0.22 0.01 264);
   --muted-foreground: oklch(0.66 0.02 264);
-  --accent: oklch(0.74 0.18 145);
+  --accent: oklch(0.70 0.125 152);
   --accent-foreground: oklch(0.135 0.008 264);
+  --discount-bg: oklch(0.72 0.11 152 / 0.14);
+  --discount-fg: oklch(0.76 0.11 152);
   --destructive: oklch(0.62 0.21 28);
   --destructive-foreground: oklch(0.98 0.01 28);
   --border: oklch(0.245 0.012 264);
   --input: oklch(0.225 0.01 264);
-  --ring: oklch(0.74 0.18 145);
-  --chart-1: oklch(0.74 0.18 145);
+  --ring: oklch(0.70 0.125 152);
+  --chart-1: oklch(0.70 0.125 152);
   --chart-2: oklch(0.7 0.14 220);
   --chart-3: oklch(0.78 0.16 70);
   --chart-4: oklch(0.66 0.2 28);
@@ -41,12 +43,12 @@
   --radius: 0.625rem;
   --sidebar: oklch(0.155 0.01 264);
   --sidebar-foreground: oklch(0.965 0.005 264);
-  --sidebar-primary: oklch(0.74 0.18 145);
+  --sidebar-primary: oklch(0.70 0.125 152);
   --sidebar-primary-foreground: oklch(0.135 0.008 264);
   --sidebar-accent: oklch(0.22 0.01 264);
   --sidebar-accent-foreground: oklch(0.965 0.005 264);
   --sidebar-border: oklch(0.245 0.012 264);
-  --sidebar-ring: oklch(0.74 0.18 145);
+  --sidebar-ring: oklch(0.70 0.125 152);
 }
 
 .dark {
@@ -62,26 +64,28 @@
   --secondary-foreground: oklch(0.965 0.005 264);
   --muted: oklch(0.22 0.01 264);
   --muted-foreground: oklch(0.66 0.02 264);
-  --accent: oklch(0.74 0.18 145);
+  --accent: oklch(0.70 0.125 152);
   --accent-foreground: oklch(0.135 0.008 264);
+  --discount-bg: oklch(0.72 0.11 152 / 0.14);
+  --discount-fg: oklch(0.76 0.11 152);
   --destructive: oklch(0.62 0.21 28);
   --destructive-foreground: oklch(0.98 0.01 28);
   --border: oklch(0.245 0.012 264);
   --input: oklch(0.225 0.01 264);
-  --ring: oklch(0.74 0.18 145);
-  --chart-1: oklch(0.74 0.18 145);
+  --ring: oklch(0.70 0.125 152);
+  --chart-1: oklch(0.70 0.125 152);
   --chart-2: oklch(0.7 0.14 220);
   --chart-3: oklch(0.78 0.16 70);
   --chart-4: oklch(0.66 0.2 28);
   --chart-5: oklch(0.55 0.02 264);
   --sidebar: oklch(0.155 0.01 264);
   --sidebar-foreground: oklch(0.965 0.005 264);
-  --sidebar-primary: oklch(0.74 0.18 145);
+  --sidebar-primary: oklch(0.70 0.125 152);
   --sidebar-primary-foreground: oklch(0.135 0.008 264);
   --sidebar-accent: oklch(0.22 0.01 264);
   --sidebar-accent-foreground: oklch(0.965 0.005 264);
   --sidebar-border: oklch(0.245 0.012 264);
-  --sidebar-ring: oklch(0.74 0.18 145);
+  --sidebar-ring: oklch(0.70 0.125 152);
 }
 
 @theme inline {
@@ -200,23 +204,25 @@
   }
 }
 
-/* Mobile shows compact Rappi-style cards (2+ products visible with a clear
-   3rd-card peek on first view) and smooth horizontal swipe; tablet/desktop
-   expand to generous upright tiles. */
+/* Compact wholesale & retail rail: 2+ cards on mobile, 4-5 on tablet,
+   6-8 crisp scannable products at 100% desktop without bloated cards. */
 @utility rail {
   --rail-gutter: 1rem;
   --rail-bleed: var(--rail-gutter);
   --rail-gap: 0.625rem;
-  --rail-cell-width: clamp(8.25rem, 36vw, 9.75rem);
+  --rail-cell-width: clamp(8.5rem, 38vw, 9.5rem);
   min-width: 0;
   @media (width >= 40rem) {
-    --rail-gap: 1rem;
-    --rail-cell-width: clamp(11.5rem, 24vw, 14rem);
+    --rail-gap: 0.75rem;
+    --rail-cell-width: clamp(9.5rem, 21vw, 10.5rem);
   }
   @media (width >= 64rem) {
     --rail-bleed: 0px;
-    --rail-gap: 1.25rem;
-    --rail-cell-width: clamp(12.5rem, 18vw, 15rem);
+    --rail-gap: 0.75rem;
+    --rail-cell-width: clamp(9.75rem, 13vw, 10.75rem);
+  }
+  @media (width >= 90rem) {
+    --rail-cell-width: clamp(10rem, 11.2vw, 11rem);
   }
 }
 
@@ -282,25 +288,32 @@
   min-height: 1.75rem;
 }
 
-/* Real catalog grids stay two columns on phones; desktop columns have an
-   intentional maximum width rather than stretching one product across a page. */
+/* High-density wholesale/retail catalog grid: 2 cols mobile, 3 tablet, 5-6 desktop;
+   caps max width when only 1-2 results match so cards never stretch across the screen. */
 .catalog-grid {
   display: grid;
   grid-template-columns: repeat(min(2, var(--catalog-count, 2)), minmax(0, 1fr));
-  gap: 2rem 1rem;
-  max-width: calc(var(--catalog-count, 4) * 17.5rem + (var(--catalog-count, 4) - 1) * 1.5rem);
+  gap: 1.5rem 0.75rem;
+  max-width: calc(var(--catalog-count, 6) * 14.5rem + (var(--catalog-count, 6) - 1) * 1rem);
 }
 
 @media (width >= 40rem) {
   .catalog-grid {
-    grid-template-columns: repeat(min(3, var(--catalog-count, 3)), minmax(0, 17.5rem));
-    gap: 2.5rem 1.5rem;
+    grid-template-columns: repeat(min(3, var(--catalog-count, 3)), minmax(0, 1fr));
+    gap: 1.75rem 1rem;
   }
 }
 
 @media (width >= 64rem) {
   .catalog-grid {
-    grid-template-columns: repeat(var(--catalog-count, 4), minmax(0, 17.5rem));
+    grid-template-columns: repeat(min(5, var(--catalog-count, 5)), minmax(0, 1fr));
+    gap: 1.75rem 1rem;
+  }
+}
+
+@media (width >= 80rem) {
+  .catalog-grid {
+    grid-template-columns: repeat(min(6, var(--catalog-count, 6)), minmax(0, 1fr));
   }
 }
 

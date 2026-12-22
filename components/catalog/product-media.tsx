@@ -73,7 +73,7 @@ export function ProductMedia({
       data-image-available={available}
       data-image-loading={loading}
       aria-busy={loading}
-      className="catalog-media relative aspect-square overflow-hidden rounded-xl"
+      className="catalog-media relative aspect-[4/3] overflow-hidden rounded-xl"
     >
       {available && src ? (
         useNextImage ? (

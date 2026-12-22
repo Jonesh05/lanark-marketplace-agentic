@@ -10,10 +10,14 @@ export const CATALOG_FIELDS = [
   "nombre",
   "sku",
   "precio",
+  "descuento_porcentaje",
   "stock",
   "estado",
   "categoria",
+  "subcategoria",
+  "temporada",
   "descripcion",
+  "imagen_url",
 ] as const
 
 export type CatalogField = (typeof CATALOG_FIELDS)[number]
@@ -24,7 +28,10 @@ export const NAME_MIN_LENGTH = 2
 export const NAME_MAX_LENGTH = 120
 export const SKU_MAX_LENGTH = 40
 export const CATEGORY_MAX_LENGTH = 60
+export const SUBCATEGORY_MAX_LENGTH = 60
+export const SEASON_TAG_MAX_LENGTH = 60
 export const DESCRIPTION_MAX_LENGTH = 800
+export const IMAGE_URL_MAX_LENGTH = 1000
 
 export const SKU_PATTERN = /^[A-Za-z0-9._-]{1,40}$/
 

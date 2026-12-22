@@ -12,6 +12,7 @@ import {
   SupabaseTerritoryAdapter,
   TERRITORY_MESSAGES,
 } from "@/infrastructure/adapters/territory/supabase-territory.adapter"
+import { isStorePubliclyActive } from "@/domain/value-objects/store-visibility"
 
 const MISSING_COLUMN_CODES = new Set(["42703", "PGRST204"])
 
@@ -43,6 +44,7 @@ interface CartStoreComplianceRow {
   readonly country?: string | null
   readonly country_code?: string | null
   readonly kyc_status?: string | null
+  readonly onboarding_stage?: string | null
 }
 
 const AuthorizeOrderSchema = z.object({
@@ -230,25 +232,34 @@ export async function checkoutCart(
       let storeRows: CartStoreComplianceRow[] = []
       const fullStores = await supabase
         .from("stores")
-        .select("id, owner_id, country, country_code, kyc_status")
+        .select("id, owner_id, country, country_code, kyc_status, onboarding_stage")
         .in("owner_id", shopkeeperIds)
         .eq("active", true)
 
       if (!fullStores.error && Array.isArray(fullStores.data)) {
         storeRows = fullStores.data as CartStoreComplianceRow[]
       } else if (fullStores.error && MISSING_COLUMN_CODES.has(fullStores.error.code)) {
-        const legacyStores = await supabase
+        const withoutStage = await supabase
           .from("stores")
-          .select("id, owner_id, country")
+          .select("id, owner_id, country, country_code, kyc_status")
           .in("owner_id", shopkeeperIds)
           .eq("active", true)
-        if (!legacyStores.error && Array.isArray(legacyStores.data)) {
-          storeRows = legacyStores.data as CartStoreComplianceRow[]
+        if (!withoutStage.error && Array.isArray(withoutStage.data)) {
+          storeRows = withoutStage.data as CartStoreComplianceRow[]
+        } else if (withoutStage.error && MISSING_COLUMN_CODES.has(withoutStage.error.code)) {
+          const legacyStores = await supabase
+            .from("stores")
+            .select("id, owner_id, country")
+            .in("owner_id", shopkeeperIds)
+            .eq("active", true)
+          if (!legacyStores.error && Array.isArray(legacyStores.data)) {
+            storeRows = legacyStores.data as CartStoreComplianceRow[]
+          }
         }
       }
 
       for (const store of storeRows) {
-        if (store.kyc_status && store.kyc_status !== "verified") {
+        if (!isStorePubliclyActive(store)) {
           return {
             ok: false as const,
             error: TERRITORY_MESSAGES.STORE_UNVERIFIED,

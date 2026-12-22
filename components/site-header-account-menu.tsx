@@ -47,22 +47,21 @@ export function SiteHeaderAccountMenu({
             {initials}
           </AvatarFallback>
         </Avatar>
-        <span className="hidden font-mono sm:inline">{triggerLabel}</span>
-        <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-muted-foreground">
-          {role}
+        <span className="hidden max-w-32 truncate text-xs font-medium sm:inline">
+          {triggerLabel}
         </span>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-          {primaryAddress ? shortAddress(primaryAddress) : "Sesión Activa"}
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">
+          {primaryAddress ? shortAddress(primaryAddress) : displayName}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
-          <Link href="/app">Chat</Link>
+          <Link href="/app">Asistente</Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link href="/dashboard">
-            {role === "shopkeeper" ? "Mi tienda" : "Dashboard"}
+            {role === "shopkeeper" ? "Mi tienda" : "Mis pedidos"}
           </Link>
         </DropdownMenuItem>
         {role !== "shopkeeper" ? (
@@ -76,14 +75,14 @@ export function SiteHeaderAccountMenu({
           </>
         ) : (
           <DropdownMenuItem asChild>
-            <Link href="/profile/seller">Configuración de Tienda</Link>
+            <Link href="/profile/seller">Configuración de tienda</Link>
           </DropdownMenuItem>
         )}
         <DropdownMenuItem asChild>
-          <Link href="/wallet">Wallet</Link>
+          <Link href="/wallet">Billetera</Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
-          <Link href="/profile">Profile</Link>
+          <Link href="/profile">Perfil</Link>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <form action={signOutAction}>

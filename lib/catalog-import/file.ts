@@ -53,7 +53,7 @@ export async function parseCatalogFile(
   options: ParseCatalogFileOptions = {},
 ): Promise<CatalogSheetResult> {
   if (file.size === 0) {
-    return catalogFileError("empty_file", "El archivo está vacío. Llena el archivo de ejemplo y súbelo de nuevo.")
+    return catalogFileError("empty_file", "El archivo está vacío. Llena la plantilla de Excel y súbela de nuevo.")
   }
   if (file.size > CATALOG_IMPORT_MAX_FILE_BYTES) {
     return catalogFileError(
@@ -65,7 +65,7 @@ export async function parseCatalogFile(
   const buffer = await file.arrayBuffer()
   const bytes = new Uint8Array(buffer)
   if (bytes.length === 0) {
-    return catalogFileError("empty_file", "El archivo está vacío. Llena el archivo de ejemplo y súbelo de nuevo.")
+    return catalogFileError("empty_file", "El archivo está vacío. Llena la plantilla de Excel y súbela de nuevo.")
   }
   if (bytes.length > CATALOG_IMPORT_MAX_FILE_BYTES) {
     return catalogFileError(

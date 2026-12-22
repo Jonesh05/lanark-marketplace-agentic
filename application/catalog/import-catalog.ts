@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { createClient } from "@/lib/supabase/server"
 import { validateImportRows, type ValidatedImportRow } from "@/lib/catalog-import/schema"
 import {
@@ -24,6 +25,7 @@ import type {
   CatalogImportErrorCode,
   CatalogPreviewResult,
   CatalogPreviewRow,
+  PendingMediaImportJob,
 } from "@/lib/catalog-import/types"
 import { auditProductPublicationCompleteness } from "@/application/catalog/publication-completeness-audit"
 
@@ -255,14 +257,31 @@ export async function commitCatalogImportUseCase(input: {
     if (!existing.ok) return existing
 
     const plan = planCatalogImport(validation.valid, existing.bySku)
-    const records = buildCatalogUpsertRecords(plan, { shopkeeperId: userId, storeId })
+    let records = buildCatalogUpsertRecords(plan, { shopkeeperId: userId, storeId })
     const totals = summarizeCatalogPlan(plan)
 
     writeStarted = true
-    const { data: written, error: writeError, status: writeStatus } = await supabase
+    let { data: written, error: writeError, status: writeStatus } = await supabase
       .from("products")
       .upsert(records, { onConflict: "shopkeeper_id,sku" })
       .select("id")
+
+    // Graceful fallback if additive promo/taxonomy columns are not yet migrated
+    if (
+      writeError &&
+      (writeError.code === "42703" || writeError.code === "PGRST204") &&
+      !plan.some((item) => item.compareAtPriceCents !== null)
+    ) {
+      records = buildCatalogUpsertRecords(plan, { shopkeeperId: userId, storeId }, { includeExtendedColumns: false })
+      const retry = await supabase
+        .from("products")
+        .upsert(records, { onConflict: "shopkeeper_id,sku" })
+        .select("id")
+      written = retry.data
+      writeError = retry.error
+      writeStatus = retry.status
+    }
+
     if (writeError) {
       return databaseFailure("commit", writeError.code, writeStatus, "write")
     }
@@ -274,9 +293,23 @@ export async function commitCatalogImportUseCase(input: {
       return { ok: false, error: "write_unconfirmed" }
     }
 
+    const pendingMediaJobs: PendingMediaImportJob[] = []
     for (let index = 0; index < plan.length; index += 1) {
       const item = plan[index]
       const writtenId = readString(writtenRows[index], "id")
+      const resolvedProductId = writtenId ?? item.existing?.id ?? null
+      const nextImageUrl = item.imageUrl
+      if (
+        resolvedProductId &&
+        item.row.imageUrl &&
+        !/\.supabase\.co\/storage\/v1\/object\/public\//i.test(item.row.imageUrl)
+      ) {
+        pendingMediaJobs.push({
+          productId: resolvedProductId,
+          sku: item.row.sku,
+          sourceUrl: item.row.imageUrl,
+        })
+      }
       auditProductPublicationCompleteness({
         workflow: "catalog_import",
         action:
@@ -285,15 +318,15 @@ export async function commitCatalogImportUseCase(input: {
             : "import",
         shopkeeperId: userId,
         storeId,
-        productId: writtenId ?? item.existing?.id ?? null,
+        productId: resolvedProductId,
         sku: item.row.sku,
         previousPublished: item.existing ? item.existing.active : null,
         product: {
           title: item.row.name,
           description: item.description,
-          imageUrl: item.existing?.image_url ?? null,
+          imageUrl: nextImageUrl,
           thumbnailUrl: item.existing?.thumbnail_url ?? null,
-          priceCents: item.row.priceCents,
+          priceCents: item.effectivePriceCents,
           priceUsdm: records[index]?.price_USDM ?? null,
           currency: "COP",
           stock: item.row.stock,
@@ -301,6 +334,23 @@ export async function commitCatalogImportUseCase(input: {
           active: item.published,
         },
       })
+    }
+
+    if (pendingMediaJobs.length > 0) {
+      try {
+        await supabase.from("product_media_import_jobs").insert(
+          pendingMediaJobs.map((job) => ({
+            product_id: job.productId,
+            shopkeeper_id: userId,
+            store_id: storeId,
+            source_url: job.sourceUrl,
+            source_url_hash: createHash("sha256").update(job.sourceUrl).digest("hex"),
+            status: "pending",
+          })),
+        )
+      } catch {
+        // Non-blocking: ingest-media endpoint processes jobs directly from pendingMediaJobs
+      }
     }
 
     let audit: CatalogAuditOutcome = { ok: true }
@@ -338,6 +388,7 @@ export async function commitCatalogImportUseCase(input: {
       drafts: totals.borradores,
       storeLinked: true,
       audit,
+      ...(pendingMediaJobs.length > 0 ? { pendingMediaJobs } : {}),
     }
   } catch (error) {
     const code = writeStarted ? "write_unconfirmed" : catalogServerExceptionCode(error)

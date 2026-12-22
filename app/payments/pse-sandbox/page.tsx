@@ -612,7 +612,7 @@ function PseSandboxContent() {
         <div className="flex items-center justify-between gap-3 py-3">
           <dt className="text-xs text-muted-foreground">Tarifa protocolo</dt>
           <dd className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-            1% · 100 bps
+            1% tarifa de plataforma
           </dd>
         </div>
       </dl>

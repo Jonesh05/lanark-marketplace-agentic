@@ -22,6 +22,7 @@ import type {
   TerritoryCoverageSnapshot,
 } from "@/domain/ports/territory.port"
 import { getLocationAdapter } from "@/infrastructure/adapters/location"
+import { isStorePubliclyActive } from "@/domain/value-objects/store-visibility"
 import { createClient } from "@/lib/supabase/server"
 
 const DANE_MUNICIPALITY_REGEX = /^\d{5}$/
@@ -85,6 +86,7 @@ interface FallbackStoreRow {
   readonly department_code?: string | null
   readonly municipality_code?: string | null
   readonly kyc_status?: string | null
+  readonly onboarding_stage?: string | null
 }
 
 interface FallbackProductRow {
@@ -433,14 +435,25 @@ export class SupabaseTerritoryAdapter implements TerritoryCoveragePort {
     }
 
     const supabase = await this.getClient()
-    const viewResponse = (await supabase
+    let viewResponse = (await supabase
       .from("active_territory_municipalities")
       .select(
-        "country_code, department_code, municipality_code, active_stores_count, active_products_count",
+        "country_code, department_code, municipality_code, active_stores_count, active_products_count, store_names, store_slugs",
       )
       .eq("country_code", country.countryCode)) as QueryResponseLike<
       RawTerritoryMunicipalityRow[]
     >
+
+    if (viewResponse.error && isSchemaFallbackError(viewResponse.error)) {
+      viewResponse = (await supabase
+        .from("active_territory_municipalities")
+        .select(
+          "country_code, department_code, municipality_code, active_stores_count, active_products_count",
+        )
+        .eq("country_code", country.countryCode)) as QueryResponseLike<
+        RawTerritoryMunicipalityRow[]
+      >
+    }
 
     if (!viewResponse.error && Array.isArray(viewResponse.data) && viewResponse.data.length > 0) {
       const snapshot = await buildTerritoryCoverageSnapshot({
@@ -577,7 +590,7 @@ export class SupabaseTerritoryAdapter implements TerritoryCoveragePort {
           ? "CO"
           : normalizeCountryCode(rawStoreCountry)
       if (storeCountry !== countryCode) continue
-      if (store.kyc_status && store.kyc_status !== "verified") continue
+      if (!isStorePubliclyActive(store)) continue
 
       const matchedProductIds = new Set<string>()
       const directIds = productsByStoreId.get(store.id)
@@ -631,12 +644,22 @@ export class SupabaseTerritoryAdapter implements TerritoryCoveragePort {
     const full = (await supabase
       .from("stores")
       .select(
-        "id, owner_id, name, slug, country, country_code, city, department_code, municipality_code, kyc_status",
+        "id, owner_id, name, slug, country, country_code, city, department_code, municipality_code, kyc_status, onboarding_stage",
       )
       .eq("active", true)) as QueryResponseLike<FallbackStoreRow[]>
 
     if (!full.error && Array.isArray(full.data)) return full.data
     if (full.error && !isSchemaFallbackError(full.error)) return []
+
+    const withoutStage = (await supabase
+      .from("stores")
+      .select(
+        "id, owner_id, name, slug, country, country_code, city, department_code, municipality_code, kyc_status",
+      )
+      .eq("active", true)) as QueryResponseLike<FallbackStoreRow[]>
+
+    if (!withoutStage.error && Array.isArray(withoutStage.data)) return withoutStage.data
+    if (withoutStage.error && !isSchemaFallbackError(withoutStage.error)) return []
 
     const legacy = (await supabase
       .from("stores")

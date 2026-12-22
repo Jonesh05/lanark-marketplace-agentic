@@ -59,7 +59,7 @@ export function StoreBrandLogo({
   return (
     <div
       className={`relative shrink-0 overflow-hidden shadow-sm ${
-        useMonogramOnly ? "border" : "bg-white ring-1 ring-border/60"
+        useMonogramOnly ? "border" : "bg-card ring-1 ring-white/10"
       } ${sizeBox} ${className}`}
       style={
         useMonogramOnly

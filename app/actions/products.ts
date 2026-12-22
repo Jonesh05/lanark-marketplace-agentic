@@ -20,6 +20,12 @@ import {
   normalizeProductIdentityKey,
   roundUpCopToStep,
 } from "@/domain/value-objects/seller-onboarding"
+import {
+  computePromotionalPrice,
+  MAX_PROMO_DURATION_DAYS,
+  MAX_SHOPKEEPER_DISCOUNT_PCT,
+  MIN_DISPLAY_DISCOUNT_PCT,
+} from "@/domain/value-objects/promotional-pricing"
 import { executeProtectedProductCreate } from "@/application/catalog/product-write-guard"
 import { auditProductPublicationCompleteness } from "@/application/catalog/publication-completeness-audit"
 
@@ -34,6 +40,11 @@ const FIELD_ERRORS: Record<string, string> = {
   currency: "La moneda debe ser COP o USD.",
   sku: "El SKU solo puede tener letras, números, puntos, guiones o guion bajo (máximo 40 caracteres).",
   variant: "La variante puede tener máximo 80 caracteres.",
+  category: "La categoría puede tener máximo 80 caracteres.",
+  subcategory: "La subcategoría puede tener máximo 80 caracteres.",
+  season_tag: "La temporada puede tener máximo 60 caracteres.",
+  discount_percentage: `El descuento debe ser 0 o estar entre ${MIN_DISPLAY_DISCOUNT_PCT}% y ${MAX_SHOPKEEPER_DISCOUNT_PCT}%.`,
+  promo_ends_at: `La fecha de vencimiento del descuento debe estar en los próximos ${MAX_PROMO_DURATION_DAYS} días.`,
   idempotency_key: "La clave de idempotencia no es válida.",
 }
 
@@ -197,6 +208,52 @@ async function findDuplicateActiveProductByIdentity(params: {
   return { ok: true, duplicateProductId: null }
 }
 
+function parsePromoEndsAt(
+  raw: string | undefined | null,
+): { ok: true; iso: string | null } | { ok: false; message: string } {
+  const trimmed = (raw ?? "").trim()
+  if (!trimmed) return { ok: true, iso: null }
+  const isoCandidate = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? `${trimmed}T23:59:59.999Z`
+    : trimmed
+  const ms = Date.parse(isoCandidate)
+  if (!Number.isFinite(ms)) {
+    return { ok: false, message: "La fecha de vencimiento del descuento no es válida." }
+  }
+  const now = Date.now()
+  if (ms <= now) {
+    return { ok: false, message: "La fecha de vencimiento del descuento debe ser futura." }
+  }
+  const maxMs = now + MAX_PROMO_DURATION_DAYS * 24 * 60 * 60 * 1000
+  if (ms > maxMs) {
+    return {
+      ok: false,
+      message: `La vigencia del descuento puede ser de máximo ${MAX_PROMO_DURATION_DAYS} días.`,
+    }
+  }
+  return { ok: true, iso: new Date(ms).toISOString() }
+}
+
+function parseDiscountPercentInput(
+  raw: string | number | undefined | null,
+): { ok: true; pct: number } | { ok: false; message: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return { ok: true, pct: 0 }
+  }
+  const parsed = Number(String(raw).trim().replace("%", "").replace(",", "."))
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+    return { ok: false, message: "El porcentaje de descuento debe ser un número entero." }
+  }
+  if (parsed === 0) return { ok: true, pct: 0 }
+  if (parsed < MIN_DISPLAY_DISCOUNT_PCT || parsed > MAX_SHOPKEEPER_DISCOUNT_PCT) {
+    return {
+      ok: false,
+      message: `El descuento debe estar entre ${MIN_DISPLAY_DISCOUNT_PCT}% y ${MAX_SHOPKEEPER_DISCOUNT_PCT}% (o 0 para quitarlo).`,
+    }
+  }
+  return { ok: true, pct: parsed }
+}
+
 const ProductInput = z.object({
   title: z.string().min(2).max(120),
   description: z.string().max(800).optional(),
@@ -207,6 +264,11 @@ const ProductInput = z.object({
   currency: z.enum(["COP", "USD"]).default("COP"),
   sku: z.string().optional(),
   variant: z.string().optional(),
+  category: z.string().max(80).optional(),
+  subcategory: z.string().max(80).optional(),
+  season_tag: z.string().max(60).optional(),
+  discount_percentage: z.union([z.string(), z.number()]).optional(),
+  promo_ends_at: z.string().max(40).optional(),
   idempotency_key: z.string().optional(),
 })
 
@@ -226,6 +288,11 @@ export async function createProduct(formData: FormData) {
     currency: formData.get("currency") ?? "COP",
     sku: formData.get("sku") ?? undefined,
     variant: formData.get("variant") ?? undefined,
+    category: formData.get("category") ?? undefined,
+    subcategory: formData.get("subcategory") ?? undefined,
+    season_tag: formData.get("season_tag") ?? undefined,
+    discount_percentage: formData.get("discount_percentage") ?? undefined,
+    promo_ends_at: formData.get("promo_ends_at") ?? undefined,
     idempotency_key: formData.get("idempotency_key") ?? undefined,
   })
   if (!parsed.success) {
@@ -263,7 +330,32 @@ export async function createProduct(formData: FormData) {
 
   const price = parseListingPrice(parsed.data.price, parsed.data.currency)
   if (!price.ok) return { ok: false as const, error: price.message }
-  const cents = price.cents
+  const discountCheck = parseDiscountPercentInput(parsed.data.discount_percentage)
+  if (!discountCheck.ok) return { ok: false as const, error: discountCheck.message }
+  const promoEndsCheck = parsePromoEndsAt(parsed.data.promo_ends_at)
+  if (!promoEndsCheck.ok) return { ok: false as const, error: promoEndsCheck.message }
+
+  let computedPromo: ReturnType<typeof computePromotionalPrice>
+  try {
+    computedPromo = computePromotionalPrice({
+      basePriceCents: price.cents,
+      discountPercent: discountCheck.pct,
+      currency: parsed.data.currency,
+    })
+  } catch (promoErr) {
+    return {
+      ok: false as const,
+      error: promoErr instanceof Error ? promoErr.message : "No pudimos calcular el descuento.",
+    }
+  }
+
+  const cents = computedPromo.priceCents
+  const compareAtPriceCents = computedPromo.compareAtPriceCents
+  const discountPercentage = computedPromo.discountPercentage
+  const promoEndsAt = discountPercentage ? promoEndsCheck.iso : null
+  const category = parsed.data.category?.trim() || null
+  const subcategory = parsed.data.subcategory?.trim() || null
+  const seasonTag = parsed.data.season_tag?.trim() || null
   const { data: stores, error: storeError } = await supabase
     .from("stores")
     .select("id, owner_id")
@@ -325,31 +417,62 @@ export async function createProduct(formData: FormData) {
     stock: parsed.data.stock,
     description,
     imageUrl,
-    category: null,
+    category,
     variant,
   })
 
-  const outcome = await executeProtectedProductCreate({
+  const baseInsertPayload: Record<string, unknown> = {
+    shopkeeper_id: user.id,
+    store_id: store.id,
+    title,
+    description,
+    image_url: imageUrl,
+    price_cents: cents,
+    price_USDM: priceUsdm,
+    currency: parsed.data.currency,
+    stock: parsed.data.stock,
+    category,
+    active: true,
+    ...(compareAtPriceCents !== null ? { compare_at_price_cents: compareAtPriceCents } : {}),
+    ...(discountPercentage !== null ? { discount_percentage: discountPercentage } : {}),
+    ...(promoEndsAt !== null ? { promo_ends_at: promoEndsAt } : {}),
+    ...(subcategory !== null ? { subcategory } : {}),
+    ...(seasonTag !== null ? { season_tag: seasonTag } : {}),
+  }
+
+  let outcome = await executeProtectedProductCreate({
     supabase,
     shopkeeperId: user.id,
     idempotencyKey,
     sku,
     variant,
     payloadFingerprint,
-    insertPayload: {
-      shopkeeper_id: user.id,
-      store_id: store.id,
-      title,
-      description,
-      image_url: imageUrl,
-      price_cents: cents,
-      price_USDM: priceUsdm,
-      currency: parsed.data.currency,
-      stock: parsed.data.stock,
-      active: true,
-    },
+    insertPayload: baseInsertPayload,
     selectColumns: idempotencyKey || sku ? "id,title,price_cents,currency,stock,active" : undefined,
   })
+
+  if (
+    outcome.status === "error" &&
+    (outcome.code === "42703" || outcome.code === "PGRST204") &&
+    compareAtPriceCents === null
+  ) {
+    const fallbackPayload = { ...baseInsertPayload }
+    delete fallbackPayload.compare_at_price_cents
+    delete fallbackPayload.discount_percentage
+    delete fallbackPayload.promo_ends_at
+    delete fallbackPayload.subcategory
+    delete fallbackPayload.season_tag
+    outcome = await executeProtectedProductCreate({
+      supabase,
+      shopkeeperId: user.id,
+      idempotencyKey,
+      sku,
+      variant,
+      payloadFingerprint,
+      insertPayload: fallbackPayload,
+      selectColumns: idempotencyKey || sku ? "id,title,price_cents,currency,stock,active" : undefined,
+    })
+  }
 
   if (outcome.status === "error") {
     console.error("[products] create failed", { code: outcome.code })
@@ -389,7 +512,7 @@ export async function createProduct(formData: FormData) {
       priceUsdm,
       currency: parsed.data.currency,
       stock: parsed.data.stock,
-      category: null,
+      category,
       active: true,
     },
   })
@@ -414,6 +537,11 @@ const UpdateInput = z.object({
   price: z.string().trim().max(40).optional(),
   stock: z.coerce.number().int().min(0).optional(),
   currency: z.enum(["USD", "COP"]).optional(),
+  category: z.string().max(80).optional(),
+  subcategory: z.string().max(80).optional(),
+  season_tag: z.string().max(60).optional(),
+  discount_percentage: z.union([z.string(), z.number()]).optional(),
+  promo_ends_at: z.string().max(40).optional(),
   active: z.coerce.boolean().optional(),
 })
 
@@ -424,6 +552,18 @@ export async function updateProduct(formData: FormData) {
   } = await supabase.auth.getUser()
   if (!user) redirect("/auth/login")
 
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("role")
+    .eq("id", user.id)
+    .maybeSingle()
+  if (profile?.role !== "shopkeeper") {
+    return {
+      ok: false as const,
+      error: "Solo el comercio propietario puede modificar productos o descuentos.",
+    }
+  }
+
   const parsed = UpdateInput.safeParse({
     id: formData.get("id"),
     title: formData.get("title") || undefined,
@@ -432,6 +572,15 @@ export async function updateProduct(formData: FormData) {
     price: formData.get("price") || undefined,
     stock: formData.get("stock") ?? undefined,
     currency: formData.get("currency") || undefined,
+    category: formData.has("category") ? String(formData.get("category") ?? "") : undefined,
+    subcategory: formData.has("subcategory") ? String(formData.get("subcategory") ?? "") : undefined,
+    season_tag: formData.has("season_tag") ? String(formData.get("season_tag") ?? "") : undefined,
+    discount_percentage: formData.has("discount_percentage")
+      ? (formData.get("discount_percentage") ?? "")
+      : undefined,
+    promo_ends_at: formData.has("promo_ends_at")
+      ? String(formData.get("promo_ends_at") ?? "")
+      : undefined,
     active: formData.has("active_present")
       ? formData.has("active") && !["false", "0", ""].includes(String(formData.get("active")))
       : formData.get("active") ?? undefined,
@@ -475,13 +624,98 @@ export async function updateProduct(formData: FormData) {
       changes.image_url = { from: existing.image_url, to: img }
     }
   }
-  // The edit form sends the stored price back as price_cents / 100 with two
-  // decimals ("12500.00"); that exact text means the price was not touched.
-  if (
+  if (parsed.data.category !== undefined) {
+    const nextCategory = parsed.data.category.trim() || null
+    if (nextCategory !== (existing.category ?? null)) {
+      updates.category = nextCategory
+      changes.category = { from: existing.category ?? null, to: nextCategory }
+    }
+  }
+  if (parsed.data.subcategory !== undefined) {
+    const nextSubcategory = parsed.data.subcategory.trim() || null
+    if (nextSubcategory !== (existing.subcategory ?? null)) {
+      updates.subcategory = nextSubcategory
+      changes.subcategory = { from: existing.subcategory ?? null, to: nextSubcategory }
+    }
+  }
+  if (parsed.data.season_tag !== undefined) {
+    const nextSeasonTag = parsed.data.season_tag.trim() || null
+    if (nextSeasonTag !== (existing.season_tag ?? null)) {
+      updates.season_tag = nextSeasonTag
+      changes.season_tag = { from: existing.season_tag ?? null, to: nextSeasonTag }
+    }
+  }
+
+  const nextCurrency = parsed.data.currency ?? existing.currency
+  const hasPromoFields =
+    parsed.data.discount_percentage !== undefined || parsed.data.promo_ends_at !== undefined
+
+  if (hasPromoFields) {
+    const discountCheck = parseDiscountPercentInput(parsed.data.discount_percentage)
+    if (!discountCheck.ok) return { ok: false as const, error: discountCheck.message }
+
+    const promoEndsCheck = parsePromoEndsAt(parsed.data.promo_ends_at)
+    if (!promoEndsCheck.ok) return { ok: false as const, error: promoEndsCheck.message }
+
+    const existingNormalCents =
+      typeof existing.compare_at_price_cents === "number" &&
+      existing.compare_at_price_cents > existing.price_cents
+        ? existing.compare_at_price_cents
+        : existing.price_cents
+
+    let baseNormalCents = existingNormalCents
+    if (parsed.data.price !== undefined) {
+      const parsedPrice = parseListingPrice(parsed.data.price, nextCurrency)
+      if (!parsedPrice.ok) return { ok: false as const, error: parsedPrice.message }
+      baseNormalCents = parsedPrice.cents
+    }
+
+    let computedPromo: ReturnType<typeof computePromotionalPrice>
+    try {
+      computedPromo = computePromotionalPrice({
+        basePriceCents: baseNormalCents,
+        discountPercent: discountCheck.pct,
+        currency: nextCurrency,
+      })
+    } catch (promoErr) {
+      return {
+        ok: false as const,
+        error: promoErr instanceof Error ? promoErr.message : "No pudimos calcular el descuento.",
+      }
+    }
+
+    const nextPromoEndsAt = computedPromo.discountPercentage ? promoEndsCheck.iso : null
+    if (computedPromo.priceCents !== existing.price_cents) {
+      updates.price_cents = computedPromo.priceCents
+      changes.price_cents = { from: existing.price_cents, to: computedPromo.priceCents }
+    }
+    if (computedPromo.compareAtPriceCents !== (existing.compare_at_price_cents ?? null)) {
+      updates.compare_at_price_cents = computedPromo.compareAtPriceCents
+      changes.compare_at_price_cents = {
+        from: existing.compare_at_price_cents ?? null,
+        to: computedPromo.compareAtPriceCents,
+      }
+    }
+    if (computedPromo.discountPercentage !== (existing.discount_percentage ?? null)) {
+      updates.discount_percentage = computedPromo.discountPercentage
+      changes.discount_percentage = {
+        from: existing.discount_percentage ?? null,
+        to: computedPromo.discountPercentage,
+      }
+    }
+    if (nextPromoEndsAt !== (existing.promo_ends_at ?? null)) {
+      updates.promo_ends_at = nextPromoEndsAt
+      changes.promo_ends_at = {
+        from: existing.promo_ends_at ?? null,
+        to: nextPromoEndsAt,
+      }
+    }
+  } else if (
     parsed.data.price !== undefined &&
-    parsed.data.price !== (existing.price_cents / 100).toFixed(2)
+    parsed.data.price !== (existing.price_cents / 100).toFixed(2) &&
+    parsed.data.price !== String(Math.round(existing.price_cents / 100))
   ) {
-    const price = parseListingPrice(parsed.data.price, parsed.data.currency ?? existing.currency)
+    const price = parseListingPrice(parsed.data.price, nextCurrency)
     if (!price.ok) return { ok: false as const, error: price.message }
     const cents = price.cents
     if (cents !== existing.price_cents) {
@@ -499,11 +733,10 @@ export async function updateProduct(formData: FormData) {
   }
   if ("price_cents" in updates || "currency" in updates) {
     let nextCents = typeof updates.price_cents === "number" ? updates.price_cents : existing.price_cents
-    const nextCurrency = parsed.data.currency ?? existing.currency
     if (!Number.isSafeInteger(nextCents) || nextCents <= 0 || !["COP", "USD"].includes(nextCurrency)) {
       return { ok: false as const, error: "El precio debe ser positivo y la moneda debe ser COP o USD." }
     }
-    if (nextCurrency === "COP") {
+    if (nextCurrency === "COP" && !("compare_at_price_cents" in updates && updates.compare_at_price_cents !== null)) {
       const nextCop = nextCents / 100
       if (nextCop < MIN_PRODUCT_PRICE_COP) {
         return {
@@ -565,12 +798,47 @@ export async function updateProduct(formData: FormData) {
     }
   }
 
-  const { data: updated, error } = await supabase
+  let { data: updated, error } = await supabase
     .from("products")
     .update(updates)
     .eq("id", parsed.data.id)
     .select("*")
     .single()
+
+  if (
+    error &&
+    isMissingColumnDbError(error, [
+      "compare_at_price_cents",
+      "promo_ends_at",
+      "subcategory",
+      "season_tag",
+    ])
+  ) {
+    if (updates.compare_at_price_cents != null) {
+      return {
+        ok: false as const,
+        error: "La base de datos requiere aplicar la migración de descuentos promocionales antes de guardar un descuento.",
+      }
+    }
+    const fallbackUpdates = { ...updates }
+    delete fallbackUpdates.compare_at_price_cents
+    delete fallbackUpdates.promo_ends_at
+    delete fallbackUpdates.subcategory
+    delete fallbackUpdates.season_tag
+    if (Object.keys(fallbackUpdates).length > 0) {
+      const retry = await supabase
+        .from("products")
+        .update(fallbackUpdates)
+        .eq("id", parsed.data.id)
+        .select("*")
+        .single()
+      updated = retry.data
+      error = retry.error
+    } else {
+      updated = existing
+      error = null
+    }
+  }
 
   if (error) {
     console.error("[products] update failed", { code: error.code })
@@ -624,6 +892,8 @@ export async function updateProduct(formData: FormData) {
 
   revalidatePath("/")
   revalidatePath("/dashboard")
+  revalidatePath(`/marketplace/${parsed.data.id}`)
+  revalidatePath("/store", "layout")
   return { ok: true as const, updated }
 }
 
@@ -635,7 +905,16 @@ export async function toggleProductActive(
   const {
     data: { user },
   } = await supabase.auth.getUser()
-  if (!user) return { ok: false as const, error: "Not authenticated" }
+  if (!user) return { ok: false as const, error: "Inicia sesión para gestionar tu catálogo." }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("role")
+    .eq("id", user.id)
+    .maybeSingle()
+  if (profile?.role !== "shopkeeper") {
+    return { ok: false as const, error: "Solo cuentas de comercio pueden modificar productos." }
+  }
 
   // Fetch existing for audit and ownership verification
   const { data: existing } = await supabase
@@ -644,9 +923,9 @@ export async function toggleProductActive(
     .eq("id", productId)
     .single()
 
-  if (!existing) return { ok: false as const, error: "Product not found" }
+  if (!existing) return { ok: false as const, error: "No encontramos ese producto." }
   if (existing.shopkeeper_id !== user.id) {
-    return { ok: false as const, error: "You can only edit your own products" }
+    return { ok: false as const, error: "Solo puedes editar tus propios productos." }
   }
 
   if (active === true && typeof existing.store_id === "string") {
@@ -681,7 +960,7 @@ export async function toggleProductActive(
     .eq("id", productId)
     .eq("shopkeeper_id", user.id)
 
-  if (error) return { ok: false as const, error: "Could not update product" }
+  if (error) return { ok: false as const, error: "No pudimos actualizar el estado del producto." }
 
   // Audit log
   if (existing) {
@@ -721,6 +1000,8 @@ export async function toggleProductActive(
 
   revalidatePath("/")
   revalidatePath("/dashboard")
+  revalidatePath(`/marketplace/${productId}`)
+  revalidatePath("/store", "layout")
   return { ok: true as const }
 }
 
@@ -729,7 +1010,16 @@ export async function deleteProduct(productId: string) {
   const {
     data: { user },
   } = await supabase.auth.getUser()
-  if (!user) return { ok: false as const, error: "Not authenticated" }
+  if (!user) return { ok: false as const, error: "Inicia sesión para gestionar tu catálogo." }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("role")
+    .eq("id", user.id)
+    .maybeSingle()
+  if (profile?.role !== "shopkeeper") {
+    return { ok: false as const, error: "Solo cuentas de comercio pueden eliminar productos." }
+  }
 
   // Fetch existing for audit before delete and verify ownership
   const { data: existing } = await supabase
@@ -738,9 +1028,9 @@ export async function deleteProduct(productId: string) {
     .eq("id", productId)
     .single()
 
-  if (!existing) return { ok: false as const, error: "Product not found" }
+  if (!existing) return { ok: false as const, error: "No encontramos ese producto." }
   if (existing.shopkeeper_id !== user.id) {
-    return { ok: false as const, error: "You can only delete your own products" }
+    return { ok: false as const, error: "Solo puedes eliminar tus propios productos." }
   }
 
   const { error } = await supabase
@@ -748,7 +1038,7 @@ export async function deleteProduct(productId: string) {
     .delete()
     .eq("id", productId)
     .eq("shopkeeper_id", user.id)
-  if (error) return { ok: false as const, error: "Could not delete product" }
+  if (error) return { ok: false as const, error: "No pudimos eliminar el producto." }
 
   // Audit log
   if (existing) {
@@ -765,5 +1055,6 @@ export async function deleteProduct(productId: string) {
 
   revalidatePath("/")
   revalidatePath("/dashboard")
+  revalidatePath("/store", "layout")
   return { ok: true as const }
 }

@@ -2,7 +2,8 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { CloseIcon, LocationIcon } from "@/components/brand/icons"
+import Link from "next/link"
+import { ArrowUpRightIcon, CloseIcon, LocationIcon } from "@/components/brand/icons"
 import type {
   ActiveMunicipalityCoverage,
   TerritoryCoverageSnapshot,
@@ -20,7 +21,7 @@ const ColombiaMapLibreCanvas = dynamic(
         aria-busy="true"
         className="flex h-full w-full items-center justify-center bg-background text-xs text-muted-foreground"
       >
-        Cargando mapa interactivo de Colombia…
+        Cargando mapa de cobertura…
       </div>
     ),
   },
@@ -37,8 +38,29 @@ export function ColombiaCoverageMap({
   selectedMunicipalityCode = null,
   onSelectMunicipality,
 }: ColombiaCoverageMapProps): React.JSX.Element {
-  // Strictly ephemeral UI state for inspecting inactive zones; never persisted.
+  // Strictly ephemeral UI state; never persisted to storage/cookies.
   const [inspectedInactiveZone, setInspectedInactiveZone] = React.useState(false)
+  const [shouldMountMap, setShouldMountMap] = React.useState(false)
+  const containerRef = React.useRef<HTMLElement>(null)
+
+  React.useEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setShouldMountMap(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldMountMap(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: "220px" },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   const activeMunicipalities = React.useMemo(
     () => coverage.activeMunicipalities.filter((item) => item.activeStoresCount > 0),
@@ -67,7 +89,7 @@ export function ColombiaCoverageMap({
     setInspectedInactiveZone(true)
   }, [])
 
-  function handleChipClick(item: ActiveMunicipalityCoverage): void {
+  function handleZoneClick(item: ActiveMunicipalityCoverage): void {
     setInspectedInactiveZone(false)
     if (selectedMunicipalityCode === item.municipalityCode) {
       onSelectMunicipality?.(null)
@@ -81,44 +103,35 @@ export function ColombiaCoverageMap({
     onSelectMunicipality?.(null)
   }
 
-  const selectedStoreNames = selectedMunicipality?.storeNames ?? []
+  const selectedStoreLinks = React.useMemo(() => {
+    if (!selectedMunicipality) return []
+    const names = selectedMunicipality.storeNames ?? []
+    const slugs = selectedMunicipality.storeSlugs ?? []
+    return names.map((name, idx) => ({
+      name,
+      slug: slugs[idx] ?? null,
+    }))
+  }, [selectedMunicipality])
 
   return (
     <section
+      ref={containerRef}
       aria-labelledby="colombia-coverage-title"
-      className="mb-7 rounded-2xl border border-border bg-card/60 p-4 sm:p-5"
+      className="rounded-xl border border-border/70 bg-card/50 p-4 sm:p-5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3
-              id="colombia-coverage-title"
-              className="inline-flex items-center gap-1.5 font-serif text-xl leading-snug text-foreground sm:text-2xl"
-            >
-              <LocationIcon className="size-4 text-accent" />
-              Cobertura en Colombia
-            </h3>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-wider ${
-                isColombiaActive
-                  ? "border-accent/35 bg-accent/10 text-accent"
-                  : "border-border bg-muted text-muted-foreground"
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`size-1.5 rounded-full ${
-                  isColombiaActive ? "bg-accent" : "bg-muted-foreground"
-                }`}
-              />
-              {isColombiaActive ? "CO · Activo" : "Bloqueado"}
-            </span>
-          </div>
-
-          <p className="mt-1 text-xs tabular-nums text-muted-foreground sm:text-sm">
+          <h3
+            id="colombia-coverage-title"
+            className="inline-flex items-center gap-1.5 font-sans text-base font-semibold tracking-tight text-foreground"
+          >
+            <LocationIcon className="size-4 text-accent" />
+            <span>Zonas activas en Colombia</span>
+          </h3>
+          <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
             {activeMunicipalities.length > 0
               ? `${activeMunicipalities.length} ${
-                  activeMunicipalities.length === 1 ? "municipio activo" : "municipios activos"
+                  activeMunicipalities.length === 1 ? "municipio" : "municipios"
                 } · ${coverage.totalActiveStores} ${
                   coverage.totalActiveStores === 1 ? "comercio" : "comercios"
                 } · ${coverage.totalActiveProducts} ${
@@ -129,10 +142,8 @@ export function ColombiaCoverageMap({
                     coverage.countryActiveStoresCount === 1
                       ? "comercio activo"
                       : "comercios activos"
-                  } en Colombia · ${coverage.countryActiveProductsCount ?? 0} ${
-                    coverage.countryActiveProductsCount === 1 ? "producto" : "productos"
-                  } · pendiente asignar municipio DANE`
-                : "Próximamente nuevas zonas en Colombia"}
+                  } en Colombia`
+                : "Próximamente nuevas zonas activas"}
           </p>
         </div>
 
@@ -140,125 +151,133 @@ export function ColombiaCoverageMap({
           <button
             type="button"
             onClick={handleResetSelection}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-accent hover:text-foreground"
+            className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
           >
-            <span>Ver todo</span>
-            <CloseIcon className="size-3.5" />
+            <span>Ver todo el país</span>
+            <CloseIcon className="size-3" />
           </button>
         )}
       </div>
 
-      <div className="relative h-[300px] w-full overflow-hidden rounded-xl border border-border/70 bg-background sm:h-[360px]">
-        <ColombiaMapLibreCanvas
-          activeMunicipalities={isColombiaActive ? activeMunicipalities : []}
-          selectedMunicipalityCode={selectedMunicipalityCode}
-          onSelectMunicipality={handleSelectFromMap}
-          onInspectInactiveZone={handleInspectInactiveZone}
-        />
+      {/* 2-column Split layout: interactive map left, scannable active zones/stores right */}
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="relative h-[260px] w-full overflow-hidden rounded-lg border border-border/60 bg-background lg:h-[280px]">
+          {shouldMountMap ? (
+            <ColombiaMapLibreCanvas
+              activeMunicipalities={isColombiaActive ? activeMunicipalities : []}
+              selectedMunicipalityCode={selectedMunicipalityCode}
+              onSelectMunicipality={handleSelectFromMap}
+              onInspectInactiveZone={handleInspectInactiveZone}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
+              Mapa de cobertura en Colombia
+            </div>
+          )}
 
-        {selectedMunicipality ? (
-          <div className="pointer-events-auto absolute left-3 top-3 z-10 max-w-[min(20rem,calc(100%-4.5rem))] rounded-xl border border-border/80 bg-background/90 px-3.5 py-2.5 shadow-sm backdrop-blur-md">
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {selectedMunicipality.municipalityName}
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {selectedMunicipality.departmentName}
-                </p>
-              </div>
-              {onSelectMunicipality && (
-                <button
-                  type="button"
-                  onClick={handleResetSelection}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card/80 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-accent hover:text-foreground"
-                >
-                  <span>Ver todo</span>
-                  <CloseIcon className="size-3" />
-                </button>
+          {selectedMunicipality ? (
+            <div className="pointer-events-auto absolute left-3 top-3 z-10 max-w-[min(19rem,calc(100%-4rem))] rounded-lg border border-border/80 bg-background/92 px-3 py-2 shadow-sm backdrop-blur-md">
+              <p className="truncate text-xs font-semibold text-foreground">
+                {selectedMunicipality.municipalityName}
+              </p>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {selectedMunicipality.departmentName} · {selectedMunicipality.activeStoresCount}{" "}
+                {selectedMunicipality.activeStoresCount === 1 ? "comercio" : "comercios"}
+              </p>
+              {selectedStoreLinks.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {selectedStoreLinks.slice(0, 3).map((store) =>
+                    store.slug ? (
+                      <Link
+                        key={store.slug}
+                        href={`/store/${store.slug}`}
+                        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent underline underline-offset-2"
+                      >
+                        <span>{store.name}</span>
+                        <ArrowUpRightIcon className="size-3" />
+                      </Link>
+                    ) : (
+                      <span key={store.name} className="text-[11px] text-foreground/85">
+                        {store.name}
+                      </span>
+                    ),
+                  )}
+                </div>
               )}
             </div>
-
-            {selectedStoreNames.length > 0 && (
-              <p className="mt-1.5 line-clamp-2 text-xs text-foreground/90">
-                {selectedStoreNames.join(" · ")}
-              </p>
-            )}
-
-            <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-              {selectedMunicipality.activeStoresCount}{" "}
-              {selectedMunicipality.activeStoresCount === 1
-                ? "comercio verificado"
-                : "comercios verificados"}{" "}
-              · {selectedMunicipality.activeProductsCount}{" "}
-              {selectedMunicipality.activeProductsCount === 1
-                ? "producto activo"
-                : "productos activos"}
-            </p>
-          </div>
-        ) : inspectedInactiveZone ? (
-          <div
-            role="status"
-            className="pointer-events-auto absolute left-3 top-3 z-10 flex max-w-[min(24rem,calc(100%-4.5rem))] items-center gap-2 rounded-full border border-border/80 bg-background/90 px-3.5 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md"
-          >
-            <span className="truncate">
-              Próximamente en tu zona — aún no hay comercios verificados aquí
-            </span>
-            <button
-              type="button"
-              aria-label="Cerrar aviso"
-              onClick={() => setInspectedInactiveZone(false)}
-              className="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+          ) : inspectedInactiveZone ? (
+            <div
+              role="status"
+              className="pointer-events-auto absolute left-3 top-3 z-10 flex max-w-[min(23rem,calc(100%-4rem))] items-center gap-2 rounded-lg border border-border/80 bg-background/92 px-3 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md"
             >
-              <CloseIcon className="size-3.5" />
-            </button>
-          </div>
-        ) : null}
-      </div>
-
-      {activeMunicipalities.length > 0 && (
-        <div
-          role="list"
-          aria-label="Municipios activos en Colombia"
-          className="no-scrollbar mt-3.5 flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible"
-        >
-          {activeMunicipalities.map((item) => {
-            const isSelected = selectedMunicipalityCode === item.municipalityCode
-            return (
+              <span className="truncate">
+                Aún sin comercios aquí.{" "}
+                <Link
+                  href="/auth/login?role=shopkeeper"
+                  className="font-medium text-foreground underline underline-offset-2"
+                >
+                  Publica tu comercio →
+                </Link>
+              </span>
               <button
-                key={item.municipalityCode}
                 type="button"
-                role="listitem"
-                aria-pressed={isSelected}
-                onClick={() => handleChipClick(item)}
-                className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm transition-colors ${
-                  isSelected
-                    ? "border-accent bg-accent text-accent-foreground"
-                    : "border-border bg-background text-foreground hover:border-accent/60"
-                }`}
+                aria-label="Cerrar aviso"
+                onClick={() => setInspectedInactiveZone(false)}
+                className="inline-flex shrink-0 items-center justify-center p-0.5 text-muted-foreground hover:text-foreground"
               >
-                <span className="font-medium">{item.municipalityName}</span>
-                <span
-                  className={`text-xs ${
-                    isSelected ? "text-accent-foreground/85" : "text-muted-foreground"
-                  }`}
-                >
-                  {item.departmentName}
-                </span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
-                    isSelected
-                      ? "bg-accent-foreground/15 text-accent-foreground"
-                      : "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  {item.activeStoresCount}
-                </span>
+                <CloseIcon className="size-3.5" />
               </button>
-            )
-          })}
+            </div>
+          ) : null}
         </div>
-      )}
+
+        <div className="flex max-h-[280px] flex-col rounded-lg border border-border/60 bg-background/60 p-3">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">
+            Municipios con inventario
+          </p>
+          {activeMunicipalities.length > 0 ? (
+            <ul
+              aria-label="Municipios activos en Colombia"
+              className="no-scrollbar flex flex-1 flex-col gap-1 overflow-y-auto pr-0.5"
+            >
+              {activeMunicipalities.map((item) => {
+                const isSelected = selectedMunicipalityCode === item.municipalityCode
+                return (
+                  <li key={item.municipalityCode}>
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => handleZoneClick(item)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
+                        isSelected
+                          ? "bg-secondary font-medium text-foreground"
+                          : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                      }`}
+                    >
+                      <span className="min-w-0 truncate">
+                        <span className="block truncate text-foreground">
+                          {item.municipalityName}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted-foreground">
+                          {item.departmentName}
+                        </span>
+                      </span>
+                      <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+                        {item.activeStoresCount}{" "}
+                        {item.activeStoresCount === 1 ? "tienda" : "tiendas"}
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Selecciona una zona en el mapa para consultar disponibilidad.
+            </p>
+          )}
+        </div>
+      </div>
     </section>
   )
 }

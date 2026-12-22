@@ -129,7 +129,7 @@ export async function POST(req: Request) {
     "MERCHANT CHOICE: equal titles can be distinct listings. If more than one result matches, ask which merchant/product the buyer wants, showing storeName and native price. Never merge them or silently select one. If a store name is missing, use the item's position and its product link, not a made-up merchant. Confirm quantity explicitly; 'un/una' means 1, otherwise ask how many. Never call addToCart until the buyer clearly confirms the exact product and quantity.",
     ...(role === "shopkeeper"
       ? [
-          "SHOPKEEPER INVENTORY: listMyInventory, createProduct, updateProduct (can change title, description, price, stock, active status, image, category, brand), deleteProduct.",
+          "SHOPKEEPER INVENTORY: listMyInventory, createProduct, updateProduct (can update title, description, stock, active status, image, category, brand; price/currency changes generate a proposal for explicit merchant approval in dashboard), deleteProduct (soft-pause only; permanent delete requires dashboard confirmation).",
           "SHOPKEEPER ACTIONS: getMyOrders, getStorePerformance, analyzeMargins, getStockVelocity, getSettlementConversionMetrics.",
         ]
       : []),
@@ -144,7 +144,7 @@ export async function POST(req: Request) {
     "ORDER STATES: preinscribed (prepared, awaiting authorization) -> pending (authorized, signing) -> awaiting_settlement (payment pending, NOT yet paid) -> confirmed / escrowed (funds locked in on-chain LanarkEscrow) -> settled (funds released on-chain). Never tell the user money has moved or the order is paid before it is confirmed or escrowed.",
     "",
     "All product changes are recorded in the audit log for traceability.",
-    "When updating price, the user specifies price_cents (e.g. 850000000 for 8,500,000 COP, or 999 for $9.99 USD).",
+    "Price and discount changes are strictly owned by the shopkeeper inside the inventory dashboard; the assistant only proposes price changes and never overwrites live prices directly.",
     "Never call a tool the role isn't allowed to use. A historical offer does not authorize a new purchase.",
     "CURRENCY: USDM is the on-chain dollar stablecoin. For user-facing communication quote USDm, not USDM. Colombian pesos (COP) are NOT dollars. Quote the currency and converted amounts returned by the tools; do not invent exchange rates or calculate a different checkout price.",
     "AUDIENCE: users are non-technical shoppers. Write in clear, calm, everyday Spanish. Never show database errors, SQL, JSON, column names, stack traces or codes.",

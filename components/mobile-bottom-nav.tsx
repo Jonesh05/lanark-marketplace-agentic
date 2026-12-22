@@ -105,7 +105,7 @@ export function HeaderCartLink({ initialCount, label }: HeaderCartLinkProps) {
     <Link
       href="/cart"
       aria-label={cartCount > 0 ? `${label} (${cartCount})` : label}
-      className="relative inline-flex items-center gap-1.5 rounded-full border border-border/60 px-2.5 py-1 text-[11px] transition-colors hover:bg-accent/10"
+      className="relative inline-flex min-h-10 items-center gap-1.5 rounded-full bg-secondary/60 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
     >
       <ShoppingCart className="h-3.5 w-3.5" />
       <span className="hidden sm:inline">{label}</span>
@@ -147,13 +147,13 @@ export function MobileBottomNav() {
     },
     {
       label: "Tiendas",
-      href: "/#catalog",
+      href: "/#stores",
       icon: Store,
-      isActive: pathname.startsWith("/stores"),
+      isActive: pathname.startsWith("/store"),
       badge: 0,
     },
     {
-      label: "Asistente IA",
+      label: "Asistente",
       href: "/app",
       icon: Bot,
       isActive: pathname === "/app" || pathname.startsWith("/app/"),

@@ -60,7 +60,7 @@ export async function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/60 bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur-md supports-[backdrop-filter]:bg-background/85">
-      <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4 sm:h-16 sm:gap-6 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-14 max-w-[1440px] items-center gap-3 px-4 sm:h-15 sm:gap-6 sm:px-6 lg:px-8">
         {/* Official LANARK Monogram & Wordmark */}
         <Link
           href={role === "shopkeeper" ? "/dashboard" : "/"}
@@ -112,7 +112,7 @@ export async function SiteHeader() {
                     href="/dashboard"
                     className="transition-colors hover:text-foreground"
                   >
-                    Dashboard
+                    Mis pedidos
                   </Link>
                 </>
               )}
@@ -123,20 +123,33 @@ export async function SiteHeader() {
         <div className="ml-auto flex items-center gap-2">
           {!user ? (
             <div className="flex items-center gap-2">
-              <Button asChild size="sm" className="min-h-11 px-4">
+              <HeaderCartLink initialCount={0} label={copy.cart.navLabel} />
+              <Button asChild size="sm" className="min-h-10 px-4">
                 <Link href="/auth/login">Ingresar</Link>
               </Button>
             </div>
           ) : (
             <>
               {role !== "shopkeeper" && (
-                <HeaderCartLink
-                  initialCount={cartCount}
-                  label={copy.cart.navLabel}
-                />
+                <>
+                  <Link
+                    href="/favorites"
+                    className="hidden min-h-10 items-center rounded-full px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground sm:inline-flex"
+                  >
+                    {copy.favorites.navLabel}
+                  </Link>
+                  <HeaderCartLink
+                    initialCount={cartCount}
+                    label={copy.cart.navLabel}
+                  />
+                </>
               )}
-              <AgentPulse />
-              <WalletPill address={primaryAddress} />
+              {role === "shopkeeper" && (
+                <>
+                  <AgentPulse />
+                  <WalletPill address={primaryAddress} />
+                </>
+              )}
               <SiteHeaderAccountMenu
                 displayName={displayName ?? "User"}
                 role={role ?? "client"}

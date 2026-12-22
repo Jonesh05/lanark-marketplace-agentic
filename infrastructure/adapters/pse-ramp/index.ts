@@ -629,6 +629,8 @@ export interface EpaycoSplitPayload {
 
 export interface BuildEpaycoSplitPayloadParams {
   grossCopAmount: number
+  /** Authoritative net order COP (excluding PSE network gateway surcharge). When supplied, platform feeBps is calculated strictly over netOrderCop. */
+  netOrderCop?: number | null
   receiverMerchantId?: string | null
   primaryMerchantId?: string | null
   feeBps?: number
@@ -664,7 +666,14 @@ export function buildEpaycoSplitPayload(
   const grossCop = Math.round(parsed.data.grossCopAmount)
   if (grossCop <= 0) return null
 
-  const platformFeeCop = Math.round((grossCop * parsed.data.feeBps) / 10_000)
+  const feeBaseCop =
+    typeof params.netOrderCop === "number" &&
+    Number.isFinite(params.netOrderCop) &&
+    params.netOrderCop > 0
+      ? Math.min(Math.round(params.netOrderCop), grossCop)
+      : grossCop
+
+  const platformFeeCop = Math.round((feeBaseCop * parsed.data.feeBps) / 10_000)
   const merchantNetCop = grossCop - platformFeeCop
   if (
     platformFeeCop < 0 ||
@@ -869,6 +878,7 @@ async function initiateEpaycoPse(
           : {}
     const splitPayload = buildEpaycoSplitPayload({
       grossCopAmount: input.copAmount,
+      netOrderCop: input.netOrderCop ?? null,
       receiverMerchantId: input.splitReceiverMerchantId,
     })
 

@@ -87,19 +87,12 @@ export default async function CartPage() {
     .eq("id", user.id)
     .maybeSingle<ProfileRow>()
 
-  const { data: vaultEntry } = await supabase
-    .from("delivery_vault")
-    .select("*")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle<DeliveryVaultRow>()
-
-  const rawSavedAddress =
-    profile?.delivery_address?.trim() ||
-    vaultEntry?.delivery_address?.trim() ||
-    vaultEntry?.address?.trim() ||
-    ""
+  // Never pre-fill masked vault sentinel ("Dirección guardada ✓") as a raw shipping address.
+  const candidateProfileAddress = profile?.delivery_address?.trim() ?? ""
+  const isMaskedPlaceholder =
+    candidateProfileAddress.includes("✓") ||
+    /^direcci[oó]n guardada/i.test(candidateProfileAddress)
+  const rawSavedAddress = isMaskedPlaceholder ? "" : candidateProfileAddress
 
   const defaultAddress =
     rawSavedAddress.length > 0
@@ -112,7 +105,6 @@ export default async function CartPage() {
     profile?.phone?.trim() ||
     profile?.phone_number?.trim() ||
     profile?.whatsapp?.trim() ||
-    vaultEntry?.phone?.trim() ||
     user.phone?.trim() ||
     ""
 

@@ -11,7 +11,7 @@ const productionJiti = createJiti(fileURLToPath(import.meta.url), { alias: { "@"
 const { productUnitPriceWeiStr } = productionJiti("../lib/pricing.ts")
 const doubles = mkdtempSync(join(tmpdir(), "lanark-shopping-list-"))
 writeFileSync(join(doubles, "next-server.cjs"), "module.exports = { NextResponse: { json: (body, init) => Response.json(body, init) } }\n")
-writeFileSync(join(doubles, "route-client.cjs"), "module.exports = { createRouteHandlerClient: async () => ({ supabase: globalThis.__shoppingListTest.client }) }\n")
+writeFileSync(join(doubles, "route-client.cjs"), "module.exports = { createRouteHandlerClient: async () => ({ supabase: globalThis.__shoppingListTest.client, createResponse: (body, init) => Response.json(body, init) }) }\n")
 writeFileSync(join(doubles, "pricing.cjs"), `
 module.exports = { productUnitPriceWeiStr: (...args) => {
   globalThis.__shoppingListTest.priceCalls.push(args)
@@ -31,7 +31,7 @@ const jiti = createJiti(fileURLToPath(import.meta.url), {
     "@": process.cwd(),
   },
 })
-const { GET, POST } = jiti("../app/api/shopping-list/route.ts")
+const { GET, POST, PUT } = jiti("../app/api/shopping-list/route.ts")
 
 const BUYER = "11111111-1111-4111-8111-111111111111"
 const SELLER = "22222222-2222-4222-8222-222222222222"
@@ -54,6 +54,8 @@ function install({
     if (call.table === "products") return product
     if (call.table === "carts") return ok(operation("insert") ? { id: "cart-1" } : existingCart)
     if (call.table === "cart_items") {
+      const del = operation("delete")
+      if (del) return ok(null)
       const write = operation("insert") ?? operation("update")
       if (write) return ok({ id: "item-1", ...write[1][0] })
       return operation("maybeSingle") ? ok(existingItem) : cartItems
@@ -219,5 +221,57 @@ describe("shopping-list POST authorization and pre-write validation", () => {
     assert.equal(argsOf(update, "update")[0].quantity, 4)
     assert.equal(argsOf(update, "update")[0].unit_price_USDM_wei, productUnitPriceWeiStr(1250, "USD", null))
     assert.deepEqual(writes(state).map((call) => call.table), ["cart_items"])
+  })
+})
+
+describe("shopping-list PUT stock-safe validation", () => {
+  const ITEM_ID = "44444444-4444-4444-8444-444444444444"
+  const put = (quantity) => PUT(new Request("http://localhost/api/shopping-list", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: ITEM_ID, quantity }),
+  }))
+
+  it("rejects negative quantities with HTTP 400 before DB access", async () => {
+    const state = install()
+    const res = await put(-2)
+    assert.equal(res.status, 400)
+    assert.equal(state.calls.length, 0)
+  })
+
+  it("deletes the cart row cleanly when quantity is set to 0", async () => {
+    const state = install({ existingItem: { id: ITEM_ID, product_id: PRODUCT } })
+    const res = await put(0)
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { ok: true, removed: true })
+    assert.equal(writes(state).length, 1)
+  })
+
+  it("rejects quantities exceeding live product stock with HTTP 409 and availableStock", async () => {
+    const state = install({
+      existingItem: { id: ITEM_ID, product_id: PRODUCT },
+      product: ok(listing({ stock: 5 })),
+    })
+    const res = await put(9)
+    assert.equal(res.status, 409)
+    const body = await res.json()
+    assert.equal(body.ok, false)
+    assert.equal(body.code, "insufficient_stock")
+    assert.equal(body.availableStock, 5)
+    assert.equal(writes(state).length, 0)
+  })
+
+  it("updates quantity and authoritative price when within live stock", async () => {
+    const state = install({
+      existingItem: { id: ITEM_ID, product_id: PRODUCT },
+      product: ok(listing({ stock: 10, price_cents: 1_250_000, currency: "COP" })),
+    })
+    const res = await put(7)
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.availableStock, 10)
+    const update = state.calls.find((call) => call.ops.some(([method]) => method === "update"))
+    assert.equal(argsOf(update, "update")[0].quantity, 7)
   })
 })

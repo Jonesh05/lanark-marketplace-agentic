@@ -5,6 +5,7 @@ import Link from "next/link"
 import { toast } from "sonner"
 import { AlertTriangle, ArrowRight, Check, CheckCircle2, Copy, ExternalLink, Search, X } from "lucide-react"
 import { resolveStoreVisibilityStatus } from "@/domain/value-objects/seller-onboarding"
+import { resolveProductDiscountDisplay } from "@/domain/value-objects/promotional-pricing"
 import type { Product, Offer, Order, OrderItem, Profile, Store } from "@/lib/types"
 import type { MoneyBucket, SellerMetrics } from "@/lib/metrics/seller"
 import {
@@ -90,7 +91,11 @@ export function ShopkeeperWorkspace({
   const [inventorySearch, setInventorySearch] = useState("")
   const [copiedStoreLink, setCopiedStoreLink] = useState(false)
   const [dismissedOnboarded, setDismissedOnboarded] = useState(false)
-  const visibilityStatus = store ? resolveStoreVisibilityStatus(store.kyc_status) : null
+  const visibilityStatus = store
+    ? resolveStoreVisibilityStatus(store.kyc_status, {
+        precheckApproved: store.onboarding_stage === "live",
+      })
+    : null
   const unavailable = metrics.dataStatus === "error"
   const partial = metrics.dataStatus === "partial"
   const live = products.filter((p) => p.active).length
@@ -353,8 +358,8 @@ export function ShopkeeperWorkspace({
               <div>
                 <h2 id="rollups-title" className="font-serif text-2xl">Ventas liquidadas por periodo</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Solo ventas liquidadas verificadas · tarifa protocolo {(resolvedRollups.feeBps / 100).toFixed(0)}% ({resolvedRollups.feeBps} bps) ·{" "}
-                  {resolvedRollups.source === "postgres_metrics" ? "Libro incremental PostgreSQL" : "Consolidado de pedidos"}
+                  Solo ventas liquidadas verificadas · tarifa de plataforma {(resolvedRollups.feeBps / 100).toFixed(0)}% ·{" "}
+                  {resolvedRollups.source === "postgres_metrics" ? "Registro contable verificado" : "Consolidado de pedidos"}
                 </p>
               </div>
               <div role="group" aria-label="Periodicidad de ventas liquidadas" className="flex flex-wrap gap-2">
@@ -533,7 +538,7 @@ export function ShopkeeperWorkspace({
           </div>
 
           <section className="flex flex-wrap items-center justify-between gap-6 border-t border-border pt-8">
-            <div><h2 className="font-serif text-2xl">Tu vitrina, lista para comprar</h2><p className="mt-2 text-sm text-muted-foreground">{unavailable ? "Disponibilidad del catálogo por verificar." : `${live} productos publicados de ${products.length} cargados.`} Agrega productos o revisa un archivo antes de publicarlo.</p></div>
+            <div><h2 className="font-serif text-2xl">Tu catálogo, listo para vender</h2><p className="mt-2 text-sm text-muted-foreground">{unavailable ? "Disponibilidad del catálogo por verificar." : `${live} productos publicados de ${products.length} cargados.`} Agrega productos o revisa un archivo antes de publicarlo.</p></div>
             <CatalogEntry />
           </section>
         </div>
@@ -548,14 +553,14 @@ export function ShopkeeperWorkspace({
               <p className="mt-1 text-lg font-medium tabular-nums">
                 {resolvedRollups.orderSeparation.verifiedSettledCount} órdenes · {formatCopCurrency(resolvedRollups.orderSeparation.verifiedSettledGrossCop)}
               </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">Pagos confirmados (settled / confirmed) incluidos en tus reportes contables.</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">Pagos confirmados incluidos en tus reportes contables.</p>
             </div>
             <div className="border-l-2 border-amber-400/80 pl-4">
               <p className="text-xs uppercase tracking-wider text-amber-300">Órdenes preinscritas / pendientes</p>
               <p className="mt-1 text-lg font-medium tabular-nums">
                 {resolvedRollups.orderSeparation.preinscribedCount} órdenes · {formatCopCurrency(resolvedRollups.orderSeparation.preinscribedEstimatedCop)}
               </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">Órdenes en estado preinscribed sin pago confirmado; no cuentan como ventas.</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">Órdenes iniciadas sin pago confirmado; no cuentan como ventas.</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -630,7 +635,13 @@ export function ShopkeeperWorkspace({
           </div>
           {filteredProducts.length === 0 ? <EmptyRow text={unavailable ? "El catálogo no está disponible por completo. Vuelve a cargar para revisarlo." : "No hay productos en esta vista. Prueba otro filtro, crea un producto o importa tu catálogo."} /> : (
             <ul className="divide-y divide-border border-y border-border">
-              {filteredProducts.map((product) => (
+              {filteredProducts.map((product) => {
+                const discount = resolveProductDiscountDisplay({
+                  priceCents: product.price_cents,
+                  compareAtPriceCents: product.compare_at_price_cents,
+                  promoEndsAt: product.promo_ends_at,
+                })
+                return (
                 <li key={product.id} className="flex flex-wrap items-center justify-between gap-5 py-5">
                   <Link href={`/marketplace/${product.id}`} className="flex min-h-11 min-w-0 flex-1 items-center gap-4 hover:text-accent">
                     {product.image_url ? (
@@ -639,10 +650,26 @@ export function ShopkeeperWorkspace({
                     ) : <span aria-hidden="true" className="flex h-16 w-16 shrink-0 items-center justify-center border border-border font-serif text-2xl text-muted-foreground">{product.title.slice(0, 1)}</span>}
                     <span className="min-w-0"><span className="block truncate text-base font-medium">{product.title}</span><span className="block text-sm text-muted-foreground">{product.category ?? "Sin categoría"} · {product.active ? "Publicado" : "Pausado"}</span></span>
                   </Link>
-                  <div className="tabular-nums sm:text-right"><p className="text-base">{formatPrice(product.price_cents, product.currency)}</p><p className={`text-sm ${product.stock <= 5 ? "text-amber-300" : "text-muted-foreground"}`}>{product.stock <= 0 ? "Agotado" : `${product.stock} unidades`}</p></div>
+                  <div className="tabular-nums sm:text-right">
+                    <div className="flex items-baseline gap-2 sm:justify-end">
+                      <p className="text-base font-medium">{formatPrice(product.price_cents, product.currency)}</p>
+                      {discount.hasDiscount && discount.compareAtPriceCents && (
+                        <>
+                          <span className="text-xs text-muted-foreground line-through">
+                            {formatPrice(discount.compareAtPriceCents, product.currency)}
+                          </span>
+                          <span className="rounded bg-foreground px-1.5 py-0.5 font-mono text-[10px] font-semibold text-background">
+                            -{discount.discountPct}%
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <p className={`text-sm ${product.stock <= 5 ? "text-amber-300" : "text-muted-foreground"}`}>{product.stock <= 0 ? "Agotado" : `${product.stock} unidades`}</p>
+                  </div>
                   <div className="flex items-center gap-2"><EditProductDialog product={product} /><ProductActions product={product} /></div>
                 </li>
-              ))}
+                )
+              })}
             </ul>
           )}
         </section>

@@ -7,9 +7,9 @@ import {
   hasCatalogPrice,
   LOCAL_DISPLAY_CURRENCY,
 } from "@/lib/catalog-price"
-import AddToListButton from "@/components/ui/add-to-list"
-import FavoriteButton from "@/components/ui/favorite-button"
-import { StoreImage } from "@/components/store/store-image"
+import { resolveProductDiscountDisplay } from "@/domain/value-objects/promotional-pricing"
+import { CardQuantityControl } from "@/components/ui/card-quantity-control"
+import { ProductGallery } from "@/components/catalog/product-gallery"
 import { formatCategory } from "@/components/store/aisles"
 import type { Product } from "@/lib/types"
 
@@ -20,11 +20,20 @@ function ProductReadError({ id }: { id: string }) {
     <div className="min-h-svh">
       <SiteHeader />
       <main className="mx-auto max-w-3xl px-5 py-16">
-        <h1 className="font-serif text-4xl">No pudimos cargar este producto.</h1>
-        <p className="mt-4 text-base text-muted-foreground">No pudimos consultar la información de la tienda. Intenta de nuevo antes de comprar.</p>
+        <h1 className="font-serif text-3xl">No pudimos cargar este producto.</h1>
+        <p className="mt-3 text-sm text-muted-foreground">
+          No pudimos consultar la información de la tienda. Intenta de nuevo antes de comprar.
+        </p>
         <div className="mt-6 flex gap-5">
-          <a href={`/marketplace/${id}`} className="inline-flex min-h-12 items-center rounded-lg bg-accent px-5 text-base text-accent-foreground">Intentar de nuevo</a>
-          <Link href="/" className="inline-flex min-h-12 items-center text-sm underline underline-offset-4">Volver al mercado</Link>
+          <a
+            href={`/marketplace/${id}`}
+            className="inline-flex min-h-11 items-center rounded-lg bg-accent px-5 text-sm font-medium text-accent-foreground"
+          >
+            Intentar de nuevo
+          </a>
+          <Link href="/" className="inline-flex min-h-11 items-center text-sm underline underline-offset-4">
+            Volver al mercado
+          </Link>
         </div>
       </main>
     </div>
@@ -34,25 +43,31 @@ function ProductReadError({ id }: { id: string }) {
 export default async function ProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const supabase = await createClient()
-  // Use the same public read surface as the tile that linked here. Never
-  // require a second base-table read to display an already-public listing.
-  const { data: catalog, error: catalogError } = await supabase.from("public_catalog")
-    .select("*").eq("id", id).maybeSingle()
+  const { data: catalog, error: catalogError } = await supabase
+    .from("public_catalog")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle()
   if (catalogError) return <ProductReadError id={id} />
+
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+
   let p: Product
   if (catalog) {
-    // The SQL projection omits active, but WHERE p.active = true guarantees it.
     p = { ...catalog, active: true } as Product
   } else {
-    // Preserve caller-authorized access to paused/owned listings. This uses
-    // the same session/RLS client, never a service-role or permission bypass.
-    const { data: product, error } = await supabase.from("products").select("*").eq("id", id).maybeSingle()
+    // Only the owning shopkeeper may inspect a non-public/paused/unverified listing.
+    if (!user) notFound()
+    const { data: product, error } = await supabase
+      .from("products")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle()
     if (error) return <ProductReadError id={id} />
-    if (!product) notFound()
+    if (!product || product.shopkeeper_id !== user.id) notFound()
     p = product as Product
   }
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
   const { data: profile, error: profileError } = user
     ? await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle()
     : { data: null, error: null }
@@ -63,66 +78,216 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   const priceAvailable = hasCatalogPrice(p.price_cents, p.currency)
   const storeHref = catalog?.store_slug ? `/store/${catalog.store_slug}` : null
   const storeName = catalog?.store_name || null
-  const imageSrc = p.image_url || p.thumbnail_url
+
+  const discount = priceAvailable
+    ? resolveProductDiscountDisplay({
+        priceCents: p.price_cents,
+        compareAtPriceCents: p.compare_at_price_cents,
+        promoEndsAt: p.promo_ends_at,
+      })
+    : { hasDiscount: false, discountPct: 0, compareAtPriceCents: null }
+
+  const compareAtFormatted =
+    discount.hasDiscount && discount.compareAtPriceCents
+      ? formatLocalCatalogPrice(discount.compareAtPriceCents, p.currency, null)
+      : null
+
+  const galleryImages = [p.image_url, p.thumbnail_url].filter(
+    (src): src is string => typeof src === "string" && src.trim().length > 0,
+  )
+
+  const specs: Array<{ label: string; value: string }> = []
+  if (storeName) specs.push({ label: "Comercio", value: storeName })
+  if (p.category) specs.push({ label: "Categoría", value: formatCategory(p.category) })
+  if (p.brand) specs.push({ label: "Marca", value: p.brand })
+  if (p.variant) specs.push({ label: "Presentación", value: p.variant })
+  if (p.sku) specs.push({ label: "SKU", value: p.sku })
+  if (!unavailable) specs.push({ label: "Inventario", value: `${p.stock} ${p.stock === 1 ? "unidad" : "unidades"}` })
 
   return (
     <div className="min-h-svh">
       <SiteHeader />
-      <main className="mx-auto max-w-7xl px-4 pb-16 sm:px-6 lg:px-8">
-        <nav aria-label="Ruta de navegación" className="flex min-h-16 items-center gap-3 overflow-hidden text-sm text-muted-foreground">
-          <Link href="/" className="inline-flex min-h-11 shrink-0 items-center hover:text-foreground">Mercado</Link>
+      <main className="mx-auto max-w-[1280px] px-4 pb-16 sm:px-6 lg:px-8">
+        <nav
+          aria-label="Ruta de navegación"
+          className="flex min-h-14 items-center gap-2 overflow-hidden text-xs text-muted-foreground"
+        >
+          <Link href="/" className="inline-flex min-h-10 shrink-0 items-center hover:text-foreground">
+            Mercado
+          </Link>
           <span aria-hidden>/</span>
-          {storeHref && storeName ? <Link href={storeHref} className="inline-flex min-h-11 min-w-0 items-center hover:text-foreground"><span className="truncate">{storeName}</span></Link> : <span>Producto</span>}
+          {storeHref && storeName ? (
+            <Link href={storeHref} className="inline-flex min-h-10 min-w-0 items-center hover:text-foreground">
+              <span className="truncate">{storeName}</span>
+            </Link>
+          ) : (
+            <span>Producto</span>
+          )}
+          {p.category && (
+            <>
+              <span aria-hidden>/</span>
+              {storeHref ? (
+                <Link
+                  href={`${storeHref}?pasillo=${encodeURIComponent(p.category)}`}
+                  className="inline-flex min-h-10 min-w-0 items-center text-foreground/80 hover:text-foreground"
+                >
+                  <span className="truncate">{formatCategory(p.category)}</span>
+                </Link>
+              ) : (
+                <span className="truncate text-foreground/80">{formatCategory(p.category)}</span>
+              )}
+            </>
+          )}
         </nav>
-        <div className="grid items-start gap-7 lg:grid-cols-[1.15fr_1fr] lg:gap-12">
-          <div className="relative flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-secondary sm:aspect-[4/3]">
-            <StoreImage src={imageSrc} alt={p.title} className="h-full w-full object-contain p-5 sm:p-8"
-              fallback={<div className="px-8 text-center"><p className="text-base font-medium">Imagen no disponible</p><p className="mt-2 text-sm text-muted-foreground">Consulta la descripción del producto.</p></div>} />
-            <div className="absolute right-3 top-3 rounded-full bg-background/85"><FavoriteButton productId={p.id} /></div>
-          </div>
-          <div className="min-w-0 lg:py-2">
-            {p.category && <p className="mb-3 text-sm text-muted-foreground">{formatCategory(p.category)}</p>}
-            <h1 className="text-balance font-sans text-3xl font-medium leading-tight tracking-tight sm:text-4xl">{p.title}</h1>
-            {storeHref && storeName && <Link href={storeHref} className="mt-2 inline-flex min-h-11 items-center text-sm text-muted-foreground underline underline-offset-4 hover:text-accent">Vendido por {storeName} →</Link>}
-            <div className="mt-5 flex min-w-0 flex-wrap items-baseline gap-3">
-              {priceAvailable ? (
-                <><p className="min-w-0 max-w-full break-words font-sans text-4xl font-semibold tracking-tight tabular-nums">{formatLocalCatalogPrice(p.price_cents, p.currency, p.price_cop)}</p><span className="text-sm text-muted-foreground">{LOCAL_DISPLAY_CURRENCY}</span></>
-              ) : <p className="text-2xl font-medium text-muted-foreground">Precio no disponible</p>}
+
+        <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,440px)] lg:gap-12">
+          <ProductGallery productId={p.id} title={p.title} images={galleryImages} />
+
+          <div className="min-w-0">
+            <h1 className="text-balance font-sans text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+              {p.title}
+            </h1>
+
+            {storeHref && storeName && (
+              <Link
+                href={storeHref}
+                className="mt-2 inline-flex items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+              >
+                Vendido por {storeName} →
+              </Link>
+            )}
+
+            <div className="mt-5 flex flex-col">
+              {discount.hasDiscount && compareAtFormatted && (
+                <s className="text-sm font-normal text-muted-foreground/75 tabular-nums decoration-muted-foreground/60">
+                  <span className="sr-only">Antes </span>
+                  {compareAtFormatted}
+                </s>
+              )}
+              <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
+                {priceAvailable ? (
+                  <>
+                    <p className="font-sans text-3xl font-semibold tracking-tight tabular-nums text-foreground sm:text-4xl">
+                      {formatLocalCatalogPrice(p.price_cents, p.currency, p.price_cop)}
+                    </p>
+                    {discount.hasDiscount && (
+                      <span className="inline-flex items-center rounded-md bg-[var(--discount-bg)] px-2 py-1 text-sm font-semibold leading-none tabular-nums text-[var(--discount-fg)]">
+                        -{discount.discountPct}%
+                      </span>
+                    )}
+                    <span className="text-xs text-muted-foreground">{LOCAL_DISPLAY_CURRENCY}</span>
+                  </>
+                ) : (
+                  <p className="text-xl font-medium text-muted-foreground">Precio no disponible</p>
+                )}
+              </div>
             </div>
-            <p className={`mt-3 text-sm ${unavailable ? "text-muted-foreground" : "text-accent"}`}>
-              {!p.active ? "Publicación pausada" : p.stock > 0 ? `${p.stock} ${p.stock === 1 ? "unidad disponible" : "unidades disponibles"}` : "Agotado"}
-            </p>
-            <div className="mt-6 border-y border-border py-6">
+
+            {unavailable && (
+              <p className="mt-3 text-xs font-medium text-muted-foreground">
+                {!p.active ? "Publicación pausada" : "Agotado"}
+              </p>
+            )}
+
+            <div className="mt-6 border-y border-border/60 py-5">
               {ownProduct ? (
-                <><p className="text-base text-muted-foreground">Este producto es de tu tienda. No puedes comprar tu propia publicación.</p><Link href="/dashboard" className="mt-3 inline-flex min-h-11 items-center text-sm text-accent underline underline-offset-4">Administrar mi tienda</Link></>
+                <>
+                  <p className="text-sm text-muted-foreground">
+                    Este producto pertenece a tu tienda.
+                  </p>
+                  <Link
+                    href="/dashboard"
+                    className="mt-3 inline-flex min-h-10 items-center text-sm text-accent underline underline-offset-4"
+                  >
+                    Administrar inventario
+                  </Link>
+                </>
               ) : roleBlocked ? (
-                <p className="text-base text-muted-foreground">La compra está disponible para cuentas de comprador. No se pudo habilitar esta acción para tu cuenta.</p>
+                <p className="text-sm text-muted-foreground">
+                  La compra está habilitada para cuentas de comprador.
+                </p>
               ) : sessionUnavailable ? (
-                <p className="text-base text-muted-foreground">No pudimos comprobar tu sesión. Recarga la página antes de agregar productos.</p>
+                <p className="text-sm text-muted-foreground">
+                  Recarga la página para validar tu sesión antes de agregar al carrito.
+                </p>
               ) : !priceAvailable ? (
-                <><button type="button" disabled className="min-h-12 w-full rounded-lg bg-secondary px-5 text-base text-muted-foreground">Precio no disponible</button><p className="mt-3 text-sm leading-relaxed text-muted-foreground">La tienda debe publicar un precio válido antes de que puedas comprar este producto. Por ahora, puedes explorar otros productos.</p></>
-              ) : unavailable ? (
-                <><button type="button" disabled className="min-h-12 w-full rounded-lg bg-secondary px-5 text-base text-muted-foreground">{p.active ? "Producto agotado" : "Producto no disponible"}</button><p className="mt-3 text-sm text-muted-foreground">Explora otros productos del mercado para continuar.</p></>
+                <button
+                  type="button"
+                  disabled
+                  className="min-h-11 w-full rounded-lg bg-secondary px-5 text-sm text-muted-foreground"
+                >
+                  Precio no disponible
+                </button>
               ) : (
                 <>
-                  <AddToListButton productId={p.id} productTitle={p.title} storeSlug={catalog?.store_slug}
-                    label="Agregar al carrito" className="min-h-13 w-full rounded-lg! border-accent! bg-accent! px-6! text-base! font-semibold! text-accent-foreground! hover:bg-accent/90!" />
-                  <Link href="/cart" className="mt-2 inline-flex min-h-11 w-full items-center justify-center text-sm underline underline-offset-4">Ver mi carrito →</Link>
-                  <p className="mt-2 text-sm leading-relaxed text-muted-foreground">Revisa cantidades y el total en tu carrito antes de confirmar la compra.</p>
+                  <CardQuantityControl
+                    productId={p.id}
+                    productTitle={p.title}
+                    storeSlug={catalog?.store_slug}
+                    stock={p.stock}
+                    unavailable={unavailable}
+                    unavailableLabel={p.active ? "Agotado" : "No disponible"}
+                    variant="pdp"
+                  />
+                  {!unavailable && (
+                    <div className="mt-3 flex items-center justify-between gap-3 text-xs">
+                      <Link
+                        href="/cart"
+                        className="inline-flex min-h-9 items-center text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                      >
+                        Ir a mi carrito →
+                      </Link>
+                      <Link
+                        href={
+                          catalog?.store_slug
+                            ? `/app?store=${encodeURIComponent(catalog.store_slug)}&productId=${encodeURIComponent(p.id)}&q=${encodeURIComponent(p.title)}`
+                            : `/app?productId=${encodeURIComponent(p.id)}&q=${encodeURIComponent(p.title)}`
+                        }
+                        className="inline-flex min-h-9 items-center text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                      >
+                        Consultar con el asistente
+                      </Link>
+                    </div>
+                  )}
                 </>
               )}
             </div>
-            <section className="mt-6">
-              <h2 className="font-serif text-2xl">Acerca de este producto</h2>
-              <p className="mt-3 whitespace-pre-line text-base leading-relaxed text-muted-foreground">{p.description?.trim() || "La tienda aún no ha agregado una descripción."}</p>
-              {p.brand && <p className="mt-4 text-sm text-muted-foreground">Marca: <span className="text-foreground">{p.brand}</span></p>}
-            </section>
+
+            {specs.length > 0 && (
+              <section aria-label="Especificaciones" className="mt-6">
+                <h2 className="text-xs font-medium text-muted-foreground">Especificaciones</h2>
+                <dl className="mt-2.5 divide-y divide-border/50 border-y border-border/50 text-xs">
+                  {specs.map((row) => (
+                    <div key={row.label} className="flex items-center justify-between gap-4 py-2">
+                      <dt className="text-muted-foreground">{row.label}</dt>
+                      <dd className="text-right font-medium text-foreground">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
+
+            {p.description?.trim() && (
+              <section className="mt-6">
+                <h2 className="text-xs font-medium text-muted-foreground">Descripción</h2>
+                <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                  {p.description.trim()}
+                </p>
+              </section>
+            )}
           </div>
         </div>
-        <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-border py-5">
-          <p className="text-base text-muted-foreground">Sigue explorando.</p>
-          <Link href={storeHref || "/"} className="inline-flex min-h-11 items-center text-sm text-accent underline underline-offset-4">{storeName ? `Ver más de ${storeName}` : "Ver productos del mercado"} →</Link>
-        </footer>
+
+        {storeHref && storeName && (
+          <footer className="mt-10 flex items-center justify-end border-t border-border/60 py-5">
+            <Link
+              href={storeHref}
+              className="inline-flex min-h-10 items-center text-sm text-accent underline underline-offset-4"
+            >
+              Ver más de {storeName} →
+            </Link>
+          </footer>
+        )}
       </main>
     </div>
   )

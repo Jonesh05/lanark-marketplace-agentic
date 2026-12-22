@@ -338,7 +338,7 @@ describe("1. LANARK Transparent Economics & Activation Pipeline Domain", () => {
   it("exports exact transparent SaaS economics statements", () => {
     assert.equal(LANARK_TRANSPARENT_ECONOMICS.logisticsOperator, "merchant")
     assert.equal(LANARK_TRANSPARENT_ECONOMICS.platformModel, "software_only")
-    assert.equal(LANARK_TRANSPARENT_ECONOMICS.gatewayFeeBearer, "merchant")
+    assert.equal(LANARK_TRANSPARENT_ECONOMICS.gatewayFeeBearer, "buyer_transparent")
     assert.match(LANARK_TRANSPARENT_ECONOMICS.logisticsStatement, /comercio aliado/i)
     assert.match(LANARK_TRANSPARENT_ECONOMICS.platformStatement, /software/i)
     assert.match(LANARK_TRANSPARENT_ECONOMICS.gatewayStatement, /ePayco/i)

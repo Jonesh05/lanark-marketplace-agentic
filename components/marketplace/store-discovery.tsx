@@ -10,10 +10,17 @@ import { isInBrowseCity, rankDiscovery } from "./discovery"
 
 function StoreList({ stores }: { stores: HeroStore[] }) {
   return (
-    <ul tabIndex={0} aria-label="Tiendas de esta selección" className="flex min-w-0 snap-x gap-x-6 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-accent sm:grid sm:grid-cols-2 lg:grid-cols-3">
+    <ul
+      tabIndex={0}
+      aria-label="Comercios disponibles"
+      className="no-scrollbar flex min-w-0 snap-x gap-3 overflow-x-auto pb-1 sm:grid sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+    >
       {stores.map((store) => (
-        <li key={store.slug} className="w-[240px] min-w-0 shrink-0 snap-start border-b border-border sm:w-auto">
-          <Link href={`/store/${store.slug}`} className="group flex min-h-28 items-center gap-3 py-4 focus-visible:outline-2 focus-visible:outline-accent sm:gap-4">
+        <li key={store.slug} className="w-[216px] min-w-0 shrink-0 snap-start sm:w-auto">
+          <Link
+            href={`/store/${store.slug}`}
+            className="group flex items-center gap-3 rounded-lg border border-border/60 bg-card/50 px-3 py-2.5 transition-colors hover:border-foreground/30 hover:bg-card"
+          >
             <StoreBrandLogo
               name={store.name}
               logoUrl={store.logoUrl}
@@ -21,11 +28,27 @@ function StoreList({ stores }: { stores: HeroStore[] }) {
               size="sm"
             />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-base font-medium text-foreground group-hover:text-accent">{store.name}</span>
-              <span className="mt-1 block truncate text-sm text-muted-foreground">{store.category || "Catálogo disponible"}</span>
-              {(store.city || store.country) && <span className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"><LocationIcon className="size-3.5 shrink-0" /><span className="truncate">{[store.city, store.country ? regionCountryName(store.country) : null].filter(Boolean).join(", ")}</span></span>}
+              <span className="block truncate text-sm font-medium text-foreground group-hover:text-accent">
+                {store.name}
+              </span>
+              {(store.city || store.category) && (
+                <span className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground">
+                  {store.city ? (
+                    <>
+                      <LocationIcon className="size-3 shrink-0" />
+                      <span className="truncate">
+                        {[store.city, store.country ? regionCountryName(store.country) : null]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="truncate">{store.category}</span>
+                  )}
+                </span>
+              )}
             </span>
-            <ArrowUpRightIcon className="size-5 shrink-0 text-muted-foreground group-hover:text-accent" />
+            <ArrowUpRightIcon className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
           </Link>
         </li>
       ))}
@@ -34,7 +57,10 @@ function StoreList({ stores }: { stores: HeroStore[] }) {
 }
 
 export function StoreDiscovery({
-  stores, region, filtered, error, totalProducts,
+  stores,
+  region,
+  filtered,
+  error,
 }: {
   stores: HeroStore[]
   region: RequestRegion
@@ -46,42 +72,52 @@ export function StoreDiscovery({
   const ordered = rankDiscovery(stores, region, (store) => store)
   const local = ordered.filter((store) => isInBrowseCity(store, region))
   const others = ordered.filter((store) => !isInBrowseCity(store, region))
-  const knownCity = !region.isDefaultFallback
-  const localPreview = expanded ? local : local.slice(0, others.length ? 3 : 6)
-  const otherPreview = expanded ? others : others.slice(0, local.length ? 3 : 6)
-  const hiddenCount = stores.length - localPreview.length - otherPreview.length
+  const visibleStores = expanded ? ordered : ordered.slice(0, 10)
+  const hiddenCount = ordered.length - visibleStores.length
+
+  if (!error && stores.length === 0 && !filtered) return null
+
   return (
-    <section id="stores" aria-labelledby="stores-title" className="mx-auto max-w-7xl px-4 pb-3 pt-7 sm:px-6 lg:px-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="stores-title" className="font-serif text-3xl tracking-tight">{filtered ? "Tiendas para tu búsqueda" : "Entra. Mira. Encuentra."}</h2>
-        <a href="#catalog" className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground">Ver productos {totalProducts > 0 && <span className="tabular-nums">({totalProducts})</span>} <ArrowUpRightIcon className="size-4" /></a>
+    <section
+      id="stores"
+      aria-labelledby="stores-title"
+      className="mx-auto max-w-[1440px] px-4 pb-2 pt-4 sm:px-6 lg:px-8"
+    >
+      <div className="mb-2.5 flex items-baseline justify-between gap-2">
+        <h2
+          id="stores-title"
+          className="font-sans text-sm font-semibold tracking-tight text-foreground"
+        >
+          {filtered ? "Comercios en esta búsqueda" : "Comercios activos"}
+        </h2>
+        {local.length > 0 && others.length > 0 && !region.isDefaultFallback && (
+          <span className="text-xs text-muted-foreground">
+            {local.length} en {region.city} · {ordered.length} en total
+          </span>
+        )}
       </div>
-      <p className="mb-3 text-sm leading-relaxed text-muted-foreground">Explora catálogos activos y condiciones de entrega.</p>
+
       {error ? (
-        <p role="status" className="rounded-xl border border-border p-5 text-sm text-muted-foreground">No pudimos cargar las tiendas. Recarga la página para volver a intentarlo; el catálogo se muestra abajo si está disponible.</p>
+        <p role="status" className="rounded-lg border border-border p-4 text-xs text-muted-foreground">
+          No pudimos cargar los comercios. Recarga la página para volver a intentarlo.
+        </p>
       ) : stores.length === 0 ? (
-        <p className="rounded-xl border border-border p-5 text-sm text-muted-foreground">{filtered ? "No hay tiendas en esta selección. Prueba otra búsqueda o quita los filtros." : "Aún no hay tiendas publicadas en esta selección. Vuelve más tarde para explorar sus catálogos."}</p>
+        <p className="rounded-lg border border-border p-4 text-xs text-muted-foreground">
+          No hay comercios en esta selección. Prueba otra búsqueda o limpia los filtros.
+        </p>
       ) : (
         <>
-          {local.length > 0 && (
-            <div>
-              <h3 className="mt-3 text-sm font-medium text-accent">Tiendas en {region.city}</h3>
-              <StoreList stores={localPreview} />
-            </div>
-          )}
-          {others.length > 0 && (
-            <div className={local.length ? "mt-5" : ""}>
-              <h3 className="text-sm font-medium text-foreground">{knownCity ? "Más tiendas en Colombia" : "Tiendas para descubrir"}</h3>
-              {knownCity && local.length === 0 && <p role="status" className="mt-1 text-sm text-muted-foreground">No hay coincidencias con {region.city} en esta selección. Explora también estos catálogos.</p>}
-              <StoreList stores={otherPreview} />
-            </div>
-          )}
+          <StoreList stores={visibleStores} />
           {(hiddenCount > 0 || expanded) && (
-            <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className="mt-3 inline-flex min-h-11 items-center text-sm text-accent underline underline-offset-4">
-              {expanded ? "Mostrar menos tiendas" : `Ver ${hiddenCount} tiendas más`}
+            <button
+              type="button"
+              onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+              className="mt-2 inline-flex min-h-9 items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+            >
+              {expanded ? "Mostrar menos" : `Ver ${hiddenCount} comercios más`}
             </button>
           )}
-          {stores.length > 1 && <p className="mt-2 text-xs text-muted-foreground sm:hidden">Desliza para explorar las tiendas.</p>}
         </>
       )}
     </section>

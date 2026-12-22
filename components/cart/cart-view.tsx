@@ -10,6 +10,7 @@ import { formatCatalogPrice, toLocalCopCents } from "@/lib/catalog-price"
 import { productUSDM, COP_PER_USD } from "@/lib/pricing"
 import { checkoutCart, authorizeOrder } from "@/app/actions/checkout"
 import { useSettleOrder } from "@/hooks/use-settle-order"
+import { useCart } from "@/components/cart/cart-provider"
 import copy from "@/lib/copy/en"
 
 type Line = {
@@ -44,6 +45,7 @@ export default function CartView({
   defaultAddress?: string
   savedPhone?: string | null
 }) {
+  const cart = useCart()
   const router = useRouter()
   const [groups, setGroups] = React.useState<Group[]>(initial)
   const [shipping, setShipping] = React.useState(defaultAddress)
@@ -82,11 +84,12 @@ export default function CartView({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id, quantity: q }),
       })
-      const json = await res.json()
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
       if (!res.ok || !json.ok) {
         setGroups(prev)
-        toast.error(copy.cart.orderError)
+        toast.error(json.error || copy.cart.orderError)
       } else {
+        void cart?.refresh()
         router.refresh()
       }
     } catch {
@@ -108,11 +111,12 @@ export default function CartView({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id }),
       })
-      const json = await res.json()
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
       if (!res.ok || !json.ok) {
         setGroups(prev)
-        toast.error(copy.cart.orderError)
+        toast.error(json.error || copy.cart.orderError)
       } else {
+        void cart?.refresh()
         router.refresh()
       }
     } catch {

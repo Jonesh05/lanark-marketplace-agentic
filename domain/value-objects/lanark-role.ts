@@ -73,7 +73,7 @@ export class LanarkRole {
   }
 
   canManageStore(): boolean {
-    return this.value === "shopkeeper" || this.value === "admin"
+    return this.value === "shopkeeper"
   }
 
   /**

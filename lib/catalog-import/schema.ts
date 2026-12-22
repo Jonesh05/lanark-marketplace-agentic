@@ -3,14 +3,21 @@ import {
   CATALOG_IMPORT_MAX_ROWS,
   CATEGORY_MAX_LENGTH,
   DESCRIPTION_MAX_LENGTH,
+  IMAGE_URL_MAX_LENGTH,
   MAX_PRICE_CENTS,
   MAX_SHEET_ROW_NUMBER,
   MAX_STOCK,
   MIN_PRICE_CENTS,
   NAME_MAX_LENGTH,
   NAME_MIN_LENGTH,
+  SEASON_TAG_MAX_LENGTH,
   SKU_PATTERN,
+  SUBCATEGORY_MAX_LENGTH,
 } from "./constants"
+import {
+  MAX_SHOPKEEPER_DISCOUNT_PCT,
+  MIN_DISPLAY_DISCOUNT_PCT,
+} from "@/domain/value-objects/promotional-pricing"
 
 /**
  * Spreadsheet programs run a cell as a formula when it starts with one of
@@ -22,6 +29,43 @@ export function startsWithFormulaTrigger(value: string): boolean {
 
 const safeText = (value: string) => !startsWithFormulaTrigger(value)
 
+export function isValidHttpsImageUrl(value: string): boolean {
+  if (value.length > IMAGE_URL_MAX_LENGTH || startsWithFormulaTrigger(value)) return false
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== "https:") return false
+    if (parsed.username || parsed.password) return false
+    if (parsed.port && parsed.port !== "443") return false
+    const host = parsed.hostname.toLowerCase()
+    if (
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.startsWith("10.") ||
+      host.startsWith("192.168.") ||
+      host.startsWith("169.254.")
+    ) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function isLowResThumbnailUrl(value: string | null | undefined): boolean {
+  if (!value) return false
+  try {
+    const host = new URL(value).hostname.toLowerCase()
+    return /^encrypted-tbn\d*\.gstatic\.com$/.test(host)
+  } catch {
+    return false
+  }
+}
+
 /**
  * One product row after normalization. Blank publication keeps an existing
  * product's state; new products default to draft. All prices are fixed.
@@ -32,12 +76,49 @@ export const catalogImportRowSchema = z.object({
   sku: z.string().regex(SKU_PATTERN),
   skuGenerated: z.boolean(),
   priceCents: z.number().int().min(MIN_PRICE_CENTS).max(MAX_PRICE_CENTS),
+  discountPercentage: z
+    .number()
+    .int()
+    .refine(
+      (v) => v === 0 || (v >= MIN_DISPLAY_DISCOUNT_PCT && v <= MAX_SHOPKEEPER_DISCOUNT_PCT),
+      "invalid_discount",
+    )
+    .nullable()
+    .optional()
+    .default(null),
   stock: z.number().int().min(0).max(MAX_STOCK),
   // Legacy payloads may still send this field. Ignore it, even if true.
   negotiable: z.preprocess(() => false, z.boolean()),
   published: z.boolean().nullable(),
   category: z.string().trim().min(1).max(CATEGORY_MAX_LENGTH).refine(safeText).nullable(),
+  subcategory: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SUBCATEGORY_MAX_LENGTH)
+    .refine(safeText)
+    .nullable()
+    .optional()
+    .default(null),
+  seasonTag: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SEASON_TAG_MAX_LENGTH)
+    .refine(safeText)
+    .nullable()
+    .optional()
+    .default(null),
   description: z.string().trim().min(1).max(DESCRIPTION_MAX_LENGTH).refine(safeText).nullable(),
+  imageUrl: z
+    .string()
+    .trim()
+    .min(1)
+    .max(IMAGE_URL_MAX_LENGTH)
+    .refine(isValidHttpsImageUrl)
+    .nullable()
+    .optional()
+    .default(null),
 })
 
 export type CatalogImportRow = z.infer<typeof catalogImportRowSchema>
@@ -47,10 +128,14 @@ const FIELD_MESSAGES: Record<string, string> = {
   name: `El nombre debe tener entre ${NAME_MIN_LENGTH} y ${NAME_MAX_LENGTH} caracteres y no puede empezar con =, + o @.`,
   sku: "El SKU solo puede tener letras sin tilde, números, punto, guion y guion bajo, sin espacios (máximo 40).",
   priceCents: "El precio no es válido.",
+  discountPercentage: `El descuento debe ser 0 o estar entre ${MIN_DISPLAY_DISCOUNT_PCT}% y ${MAX_SHOPKEEPER_DISCOUNT_PCT}%.`,
   stock: "El stock debe ser un número entero, de 0 en adelante.",
   published: "En estado escribe publicado o borrador.",
   category: `La categoría puede tener máximo ${CATEGORY_MAX_LENGTH} caracteres y no puede empezar con =, + o @.`,
+  subcategory: `La subcategoría puede tener máximo ${SUBCATEGORY_MAX_LENGTH} caracteres y no puede empezar con =, + o @.`,
+  seasonTag: `La temporada puede tener máximo ${SEASON_TAG_MAX_LENGTH} caracteres y no puede empezar con =, + o @.`,
   description: `La descripción puede tener máximo ${DESCRIPTION_MAX_LENGTH} caracteres y no puede empezar con =, + o @.`,
+  imageUrl: "El enlace de la fotografía debe empezar por https:// y ser una URL pública válida.",
 }
 const UNREADABLE_ROW = "No pudimos leer los datos de esta fila."
 

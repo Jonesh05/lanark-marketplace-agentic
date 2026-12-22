@@ -2,8 +2,11 @@
 
 import { redirect } from "next/navigation"
 import { revalidatePath } from "next/cache"
+import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
 import type { Role } from "@/lib/types"
+
+const SelfAssignableRoleSchema = z.enum(["client", "shopkeeper"])
 
 export async function signOut() {
   const supabase = await createClient()
@@ -12,6 +15,12 @@ export async function signOut() {
 }
 
 export async function setRole(role: Role) {
+  const parsedRole = SelfAssignableRoleSchema.safeParse(role)
+  if (!parsedRole.success) {
+    return { ok: false as const, error: "Invalid role selection" }
+  }
+  const safeRole = parsedRole.data
+
   const supabase = await createClient()
   const {
     data: { user },
@@ -27,13 +36,13 @@ export async function setRole(role: Role) {
     .eq("id", user.id)
     .maybeSingle()
 
-  if (existing?.role && existing.role !== role) {
+  if (existing?.role && existing.role !== safeRole) {
     return { ok: false as const, error: "Role change forbidden" }
   }
 
   await supabase
     .from("profiles")
-    .update({ role, is_guest: false })
+    .update({ role: safeRole, is_guest: false })
     .eq("id", user.id)
 
   revalidatePath("/dashboard")

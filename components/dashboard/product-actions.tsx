@@ -3,7 +3,6 @@
 import { useState, useTransition } from "react"
 import { toast } from "sonner"
 import { MoreHorizontal, Power, Trash2 } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,7 +31,7 @@ export function ProductActions({ product }: { product: Product }) {
     startTransition(async () => {
       const res = await toggleProductActive(product.id, !product.active)
       if (!res.ok) toast.error(res.error)
-      else toast.success(product.active ? "Listing paused." : "Listing is live.")
+      else toast.success(product.active ? "Producto pausado." : "Producto publicado.")
     })
   }
 
@@ -40,7 +39,7 @@ export function ProductActions({ product }: { product: Product }) {
     startTransition(async () => {
       const res = await deleteProduct(product.id)
       if (!res.ok) toast.error(res.error)
-      else toast.success("Listing deleted.")
+      else toast.success("Producto eliminado.")
       setDeleteOpen(false)
     })
   }
@@ -50,16 +49,18 @@ export function ProductActions({ product }: { product: Product }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="flex h-7 w-7 items-center justify-center rounded border border-border/60 bg-card/40 text-muted-foreground transition hover:bg-accent/10 hover:text-foreground"
-            title="More actions"
+            type="button"
+            className="flex h-11 w-11 items-center justify-center rounded border border-border/60 bg-card/40 text-muted-foreground transition hover:bg-accent/10 hover:text-foreground"
+            title="Más acciones"
+            aria-label={`Más acciones para ${product.title}`}
           >
-            <MoreHorizontal className="h-3.5 w-3.5" />
+            <MoreHorizontal className="h-4 w-4" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
+        <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuItem onClick={handleToggle} disabled={pending}>
             <Power className="mr-2 h-3.5 w-3.5" />
-            {product.active ? "Pause listing" : "Make live"}
+            {product.active ? "Pausar producto" : "Publicar producto"}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -68,7 +69,7 @@ export function ProductActions({ product }: { product: Product }) {
             className="text-destructive focus:text-destructive"
           >
             <Trash2 className="mr-2 h-3.5 w-3.5" />
-            Delete listing
+            Eliminar producto
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -76,20 +77,19 @@ export function ProductActions({ product }: { product: Product }) {
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete this listing?</AlertDialogTitle>
+            <AlertDialogTitle>¿Eliminar este producto?</AlertDialogTitle>
             <AlertDialogDescription>
-              &quot;{product.title}&quot; will be permanently removed. This action cannot
-              be undone.
+              &quot;{product.title}&quot; se eliminará de tu catálogo de forma permanente. Esta acción no se puede deshacer.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={pending}>Cancelar</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
               disabled={pending}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {pending ? "Deleting…" : "Delete"}
+              {pending ? "Eliminando…" : "Eliminar"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

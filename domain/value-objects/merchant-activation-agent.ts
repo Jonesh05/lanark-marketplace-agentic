@@ -19,7 +19,7 @@ export interface LanarkTransparentEconomics {
   readonly logisticsStatement: string
   readonly platformModel: "software_only"
   readonly platformStatement: string
-  readonly gatewayFeeBearer: "merchant"
+  readonly gatewayFeeBearer: "buyer_transparent"
   readonly gatewayStatement: string
 }
 
@@ -29,10 +29,10 @@ export const LANARK_TRANSPARENT_ECONOMICS: LanarkTransparentEconomics = {
     "Logística 100% operada por el comercio aliado; LANARK no suma recargos de envío.",
   platformModel: "software_only",
   platformStatement:
-    "LANARK provee exclusivamente el software y cobra un fee transparente de plataforma al comercio, sin cobros ocultos.",
-  gatewayFeeBearer: "merchant",
+    "LANARK provee exclusivamente el software y cobra un fee transparente de plataforma (1%) sobre el valor neto del pedido, sin cobros ocultos.",
+  gatewayFeeBearer: "buyer_transparent",
   gatewayStatement:
-    "Las tarifas de pasarela bancaria (ePayco / PSE) se transfieren directamente al comercio en la liquidación.",
+    "En pagos por pasarela bancaria (ePayco / PSE), el costo de red bancaria se desglosa de forma transparente al comprador antes de pagar; en Celo COPm el costo de red bancaria es $0.",
 } as const
 
 export type ActivationStageId =

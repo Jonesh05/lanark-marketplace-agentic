@@ -1,4 +1,5 @@
 import { consolidateStoreAisles } from "@/domain/value-objects/store-aisle-algorithm"
+import { resolveProductDiscountDisplay } from "@/domain/value-objects/promotional-pricing"
 import type { Product } from "@/lib/types"
 
 /**
@@ -36,9 +37,13 @@ export interface AisleLabels {
 
 const ANCHOR_PREFIX = "pasillo-"
 
-/** Legacy export: metadata percentages are not applied by checkout. */
-export function hasRealDiscount(_product: Product): boolean {
-  return false
+/** Evaluates whether a product carries an authoritative, active shopkeeper discount. */
+export function hasRealDiscount(product: Product): boolean {
+  return resolveProductDiscountDisplay({
+    priceCents: product.price_cents,
+    compareAtPriceCents: product.compare_at_price_cents,
+    promoEndsAt: product.promo_ends_at,
+  }).hasDiscount
 }
 
 /** "mens-shirts" reads "Mens shirts": categories are stored lowercase. */

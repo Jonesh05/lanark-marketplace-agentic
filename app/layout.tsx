@@ -6,6 +6,7 @@ import { Toaster } from "sonner"
 
 import { ThemeProvider } from "@/components/providers/theme-provider"
 import { FavoritesProvider } from "@/components/favorites/favorites-provider"
+import { CartProvider } from "@/components/cart/cart-provider"
 import { PwaInstallBanner } from "@/components/pwa-install-banner"
 import { MobileBottomNav } from "@/components/mobile-bottom-nav"
 // Brand typefaces, all bundled from local package files (no network at build or runtime).
@@ -76,9 +77,13 @@ export default function RootLayout({
           forcedTheme="dark"
           disableTransitionOnChange
         >
-          <FavoritesProvider>{children}</FavoritesProvider>
-          <PwaInstallBanner />
-          <MobileBottomNav />
+          <FavoritesProvider>
+            <CartProvider>
+              {children}
+              <PwaInstallBanner />
+              <MobileBottomNav />
+            </CartProvider>
+          </FavoritesProvider>
           <Toaster theme="dark" position="bottom-right" />
         </ThemeProvider>
         {process.env.NODE_ENV === "production" && <Analytics />}

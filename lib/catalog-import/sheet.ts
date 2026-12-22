@@ -5,11 +5,14 @@ import {
   CATALOG_REQUIRED_FIELDS,
   CATEGORY_MAX_LENGTH,
   DESCRIPTION_MAX_LENGTH,
+  IMAGE_URL_MAX_LENGTH,
   MAX_STOCK,
   NAME_MAX_LENGTH,
   NAME_MIN_LENGTH,
+  SEASON_TAG_MAX_LENGTH,
   SKU_MAX_LENGTH,
   SKU_PATTERN,
+  SUBCATEGORY_MAX_LENGTH,
   type CatalogField,
 } from "./constants"
 import { formatCopCents, parseCopPrice } from "./price"
@@ -17,9 +20,15 @@ import {
   catalogImportRowSchema,
   duplicateSkuMessage,
   findDuplicateSkus,
+  isLowResThumbnailUrl,
+  isValidHttpsImageUrl,
   startsWithFormulaTrigger,
   type CatalogImportRow,
 } from "./schema"
+import {
+  MAX_SHOPKEEPER_DISCOUNT_PCT,
+  MIN_DISPLAY_DISCOUNT_PCT,
+} from "@/domain/value-objects/promotional-pricing"
 
 export type CatalogFileErrorCode =
   | "wrong_file_type"
@@ -109,9 +118,14 @@ const HEADER_ALIASES: Record<string, CatalogField> = {
   referencia: "sku",
   identificador: "sku",
   precio: "precio",
+  precio_normal: "precio",
   precio_cop: "precio",
   precio_estandar: "precio",
   valor: "precio",
+  descuento_porcentaje: "descuento_porcentaje",
+  descuento: "descuento_porcentaje",
+  porcentaje_descuento: "descuento_porcentaje",
+  promo: "descuento_porcentaje",
   stock: "stock",
   cantidad: "stock",
   existencias: "stock",
@@ -120,7 +134,21 @@ const HEADER_ALIASES: Record<string, CatalogField> = {
   publicado: "estado",
   activo: "estado",
   categoria: "categoria",
+  subcategoria: "subcategoria",
+  sub_categoria: "subcategoria",
+  temporada: "temporada",
+  campana: "temporada",
+  coleccion: "temporada",
   descripcion: "descripcion",
+  imagen_url: "imagen_url",
+  enlace_de_la_fotografia: "imagen_url",
+  enlace_a_la_fotografia: "imagen_url",
+  enlace_fotografia: "imagen_url",
+  url_imagen: "imagen_url",
+  imagen: "imagen_url",
+  foto: "imagen_url",
+  foto_url: "imagen_url",
+  image_url: "imagen_url",
 }
 
 export interface CatalogHeaderMatch {
@@ -264,6 +292,58 @@ function parseSku(cell: Cell): Parsed<string | null> {
   return { ok: true, value }
 }
 
+function parseDiscountPercentage(cell: Cell): Parsed<number | null> {
+  if (isBlank(cell)) return { ok: true, value: null }
+  if (cell instanceof Date) return { ok: false, message: DATE_CELL }
+  let rawNumber: number
+  if (typeof cell === "number") {
+    // Excel percentage cells like 15% can arrive as 0.15
+    rawNumber = cell > 0 && cell < 1 ? Math.round(cell * 100) : cell
+  } else if (typeof cell === "string") {
+    const cleaned = cell.trim().replace(/%$/, "").replace(",", ".").trim()
+    if (cleaned === "") return { ok: true, value: null }
+    rawNumber = Number(cleaned)
+  } else {
+    return {
+      ok: false,
+      message: `El descuento debe ser 0 o un número entero entre ${MIN_DISPLAY_DISCOUNT_PCT} y ${MAX_SHOPKEEPER_DISCOUNT_PCT}.`,
+    }
+  }
+  if (!Number.isFinite(rawNumber) || !Number.isInteger(rawNumber)) {
+    return {
+      ok: false,
+      message: `El descuento debe ser 0 o un número entero entre ${MIN_DISPLAY_DISCOUNT_PCT} y ${MAX_SHOPKEEPER_DISCOUNT_PCT}.`,
+    }
+  }
+  if (rawNumber === 0) return { ok: true, value: 0 }
+  if (rawNumber < MIN_DISPLAY_DISCOUNT_PCT || rawNumber > MAX_SHOPKEEPER_DISCOUNT_PCT) {
+    return {
+      ok: false,
+      message: `El descuento debe ser 0 o estar entre ${MIN_DISPLAY_DISCOUNT_PCT}% y ${MAX_SHOPKEEPER_DISCOUNT_PCT}%.`,
+    }
+  }
+  return { ok: true, value: rawNumber }
+}
+
+function parseImageUrl(cell: Cell): Parsed<string | null> {
+  if (isBlank(cell)) return { ok: true, value: null }
+  if (cell instanceof Date) return { ok: false, message: DATE_CELL }
+  const raw = cellText(cell).trim()
+  if (startsWithFormulaTrigger(raw)) {
+    return { ok: false, message: "El enlace de la fotografía no puede empezar con =, + o @." }
+  }
+  if (raw.length > IMAGE_URL_MAX_LENGTH) {
+    return { ok: false, message: "El enlace de la fotografía es demasiado largo." }
+  }
+  if (!isValidHttpsImageUrl(raw)) {
+    return {
+      ok: false,
+      message: "El enlace de la fotografía debe empezar por https:// y ser una URL pública válida.",
+    }
+  }
+  return { ok: true, value: raw }
+}
+
 function parseRow(
   rowNumber: number,
   cellAt: (field: CatalogField) => Cell,
@@ -303,6 +383,9 @@ function parseRow(
     }
   }
 
+  const discount = parseDiscountPercentage(cellAt("descuento_porcentaje"))
+  if (!discount.ok) errors.push(discount.message)
+
   const stock = parseStock(cellAt("stock"))
   if (!stock.ok) errors.push(stock.message)
 
@@ -312,8 +395,33 @@ function parseRow(
   const category = parseOptionalText(cellAt("categoria"), "La categoría", CATEGORY_MAX_LENGTH, false)
   if (!category.ok) errors.push(category.message)
 
+  const subcategory = parseOptionalText(
+    cellAt("subcategoria"),
+    "La subcategoría",
+    SUBCATEGORY_MAX_LENGTH,
+    false,
+  )
+  if (!subcategory.ok) errors.push(subcategory.message)
+
+  const seasonTag = parseOptionalText(
+    cellAt("temporada"),
+    "La temporada",
+    SEASON_TAG_MAX_LENGTH,
+    false,
+  )
+  if (!seasonTag.ok) errors.push(seasonTag.message)
+
   const description = parseOptionalText(cellAt("descripcion"), "La descripción", DESCRIPTION_MAX_LENGTH, true)
   if (!description.ok) errors.push(description.message)
+
+  const imageUrl = parseImageUrl(cellAt("imagen_url"))
+  if (!imageUrl.ok) {
+    errors.push(imageUrl.message)
+  } else if (imageUrl.value && isLowResThumbnailUrl(imageUrl.value)) {
+    warnings.push(
+      "Esta imagen es una miniatura temporal de baja resolución. Al guardar la optimizaremos automáticamente o puedes cambiarla aquí.",
+    )
+  }
 
   let data: CatalogImportRow | null = null
   if (errors.length === 0) {
@@ -323,11 +431,15 @@ function parseRow(
       sku,
       skuGenerated,
       priceCents,
+      discountPercentage: discount.ok ? discount.value : null,
       stock: stock.ok ? stock.value : null,
       negotiable: false,
       published: published.ok ? published.value : null,
       category: category.ok ? category.value : null,
+      subcategory: subcategory.ok ? subcategory.value : null,
+      seasonTag: seasonTag.ok ? seasonTag.value : null,
       description: description.ok ? description.value : null,
+      imageUrl: imageUrl.ok ? imageUrl.value : null,
     })
     if (checked.success) data = checked.data
     else errors.push("No pudimos leer los datos de esta fila.")
@@ -348,7 +460,7 @@ export function parseCatalogSheet(matrix: ReadonlyArray<ReadonlyArray<unknown>>)
   const grid: Cell[][] = matrix.map((row) => row.map(toCell))
   const headerIndex = grid.findIndex((row) => row.some((cell) => !isBlank(cell)))
   if (headerIndex === -1) {
-    return catalogFileError("empty_file", "El archivo está vacío. Llena el archivo de ejemplo y súbelo de nuevo.")
+    return catalogFileError("empty_file", "El archivo está vacío. Llena la plantilla de Excel y súbela de nuevo.")
   }
 
   const match = matchCatalogHeaders(grid[headerIndex])
@@ -356,7 +468,7 @@ export function parseCatalogSheet(matrix: ReadonlyArray<ReadonlyArray<unknown>>)
   if (present.length === 0) {
     return catalogFileError(
       "no_recognizable_columns",
-      "No encontramos los títulos de las columnas. La primera fila debe decir nombre, precio y stock, como en el archivo de ejemplo.",
+      "No encontramos los títulos de las columnas. La primera fila debe decir nombre, precio y stock, como en la plantilla de Excel.",
     )
   }
   const missing = CATALOG_REQUIRED_FIELDS.filter((field) => match.columns[field] === undefined)
@@ -364,8 +476,8 @@ export function parseCatalogSheet(matrix: ReadonlyArray<ReadonlyArray<unknown>>)
     return catalogFileError(
       "missing_columns",
       missing.length === 1
-        ? `Falta la columna ${missing[0]}. Agrégala en la primera fila, como en el archivo de ejemplo.`
-        : `Faltan las columnas ${missing.slice(0, -1).join(", ")} y ${missing[missing.length - 1]}. Agrégalas en la primera fila, como en el archivo de ejemplo.`,
+        ? `Falta la columna ${missing[0]}. Agrégala en la primera fila, como en la plantilla de Excel.`
+        : `Faltan las columnas ${missing.slice(0, -1).join(", ")} y ${missing[missing.length - 1]}. Agrégalas en la primera fila, como en la plantilla de Excel.`,
     )
   }
 

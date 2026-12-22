@@ -3,14 +3,14 @@ import type { Product } from "@/lib/types"
 import {
   formatLocalCatalogPrice,
   hasCatalogPrice,
-  LOCAL_DISPLAY_CURRENCY,
 } from "@/lib/catalog-price"
+import { resolveProductDiscountDisplay } from "@/domain/value-objects/promotional-pricing"
 import { cn } from "@/lib/utils"
-import AddToListButton from "@/components/ui/add-to-list"
+import { CardQuantityControl } from "@/components/ui/card-quantity-control"
 import FavoriteButton from "@/components/ui/favorite-button"
 import { ProductMedia } from "@/components/catalog/product-media"
 
-/** `feature` remains compatible, but never changes a product's visual hierarchy. */
+/** `feature` remains compatible, but keeps a calm visual weight across cards. */
 export type ProductTileSize = "rail" | "grid" | "feature"
 
 export interface ProductTileProps {
@@ -22,9 +22,12 @@ export interface ProductTileProps {
 }
 
 /**
- * One shopping primitive across discovery, stores, grids and favorites.
- * Prices are the listing's native price; display-only promotions and alternate
- * currency fields cannot change what we imply the shopper will pay.
+ * Compact retail & wholesale product card primitive.
+ * - No "Disponible" noise: published inventory implies availability; only
+ *   out-of-stock/inactive exceptions are labelled ("Agotado").
+ * - Discounts render strictly as strikethrough anchor + current price + `-XX%`
+ *   badge (zero promotional buzzwords or photo overlays).
+ * - Inline stock-safe quantity stepper supports both 1-tap retail and bulk wholesale.
  */
 export function ProductTile({
   product,
@@ -33,19 +36,32 @@ export function ProductTile({
   showStore = true,
   className,
 }: ProductTileProps) {
-  // Normalize all catalog display prices into Colombia's local currency (COP).
-  // Missing currency must not silently become USD, nor zero become a free sale.
   const hasPrice = hasCatalogPrice(product.price_cents, product.currency)
   const price = formatLocalCatalogPrice(
     product.price_cents,
     product.currency,
     product.price_cop,
   )
-  const displayCurrency = LOCAL_DISPLAY_CURRENCY
+  const discount = hasPrice
+    ? resolveProductDiscountDisplay({
+        priceCents: product.price_cents,
+        compareAtPriceCents: product.compare_at_price_cents,
+        promoEndsAt: product.promo_ends_at,
+      })
+    : { hasDiscount: false, discountPct: 0, compareAtPriceCents: null }
+
+  const compareAtFormatted =
+    discount.hasDiscount && discount.compareAtPriceCents
+      ? formatLocalCatalogPrice(discount.compareAtPriceCents, product.currency, null)
+      : null
+
   const unavailable = !hasPrice || product.active === false || !(product.stock > 0)
-  const availability = product.active === false
-    ? "No disponible"
-    : !(product.stock > 0) ? "Agotado" : !hasPrice ? "No disponible" : "Disponible"
+  const unavailableLabel =
+    product.active === false
+      ? "No disponible"
+      : !(product.stock > 0)
+        ? "Agotado"
+        : "No disponible"
   const storeName = product.store_name?.trim()
 
   return (
@@ -56,126 +72,86 @@ export function ProductTile({
     >
       <Link
         href={`/marketplace/${product.id}`}
-        aria-label={`${product.title}, ${price}${hasPrice ? ` ${displayCurrency}` : ""}, ${availability}`}
+        aria-label={`${product.title}, ${price}${discount.hasDiscount ? `, -${discount.discountPct}%` : ""}${unavailable ? `, ${unavailableLabel}` : ""}`}
         className="block outline-0 after:absolute after:inset-0 after:content-[''] focus-visible:after:outline-2 focus-visible:after:outline-offset-4 focus-visible:after:outline-accent"
       >
         <ProductMedia
           src={product.image_url || product.thumbnail_url || null}
           title={product.title}
           eager={eager}
-          sizes={size === "rail"
-            ? "(min-width: 640px) 220px, 38vw"
-            : "(min-width: 1024px) 280px, (min-width: 640px) 30vw, 50vw"}
+          sizes={
+            size === "rail"
+              ? "(min-width: 1024px) 176px, (min-width: 640px) 168px, 38vw"
+              : "(min-width: 1280px) 200px, (min-width: 640px) 25vw, 48vw"
+          }
         />
       </Link>
 
       <FavoriteButton
         productId={product.id}
         productTitle={product.title}
-        className={cn(
-          "absolute z-10",
-          size === "rail"
-            ? "top-1.5 right-1.5 sm:top-2.5 sm:right-2.5"
-            : "top-2.5 right-2.5",
-        )}
+        className="absolute right-2 top-2 z-10"
       />
 
-      <div className={cn("flex flex-1 flex-col", size === "rail" ? "pt-2 sm:pt-3" : "pt-3")}>
-        <h3
-          className={cn(
-            "catalog-product-name line-clamp-2 font-sans font-medium tracking-tight text-foreground",
-            size === "rail"
-              ? "min-h-8 text-xs leading-4 sm:min-h-10 sm:text-[15px] sm:leading-5"
-              : "min-h-10 text-sm leading-5 sm:text-[15px]",
-          )}
-        >
+      <div className="flex flex-1 flex-col pt-2">
+        <h3 className="catalog-product-name line-clamp-2 min-h-8 font-sans text-xs font-medium leading-4 tracking-tight text-foreground sm:text-[13px] sm:leading-[1.15rem]">
           {product.title}
         </h3>
-        <p
-          className={cn(
-            "catalog-price-slot flex flex-wrap items-baseline gap-x-1 font-sans tabular-nums",
-            size === "rail" ? "mt-1 sm:mt-1.5 sm:gap-x-1.5" : "mt-1.5 gap-x-1.5",
-          )}
-        >
-          {hasPrice ? (
-            <>
-              <span
-                className={cn(
-                  "tile-price font-semibold tracking-tight text-foreground",
-                  size === "rail" && "text-sm! sm:text-lg!",
-                )}
-              >
-                {price}
-              </span>
-              <span className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase sm:text-[11px]">{displayCurrency}</span>
-            </>
-          ) : (
-            <span className="text-xs leading-4 font-medium text-muted-foreground sm:text-sm sm:leading-5">{price}</span>
-          )}
-        </p>
 
-        <div
-          className={cn(
-            "flex flex-col gap-1",
-            size === "rail" ? "mt-1 mb-2 sm:mt-2 sm:mb-3" : "mt-2 mb-3",
+        <div className="catalog-price-slot mt-1.5 flex flex-col justify-end">
+          {discount.hasDiscount && compareAtFormatted && (
+            <s className="text-[11px] font-normal leading-3.5 text-muted-foreground/75 tabular-nums decoration-muted-foreground/60">
+              <span className="sr-only">Antes </span>
+              {compareAtFormatted}
+            </s>
           )}
-        >
-          {showStore && (
-            <div className="min-w-0">
-              {storeName && product.store_slug ? (
-                <Link
-                  href={`/store/${product.store_slug}`}
-                  className="relative z-10 inline-flex max-w-full items-center py-0.5 text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-                  aria-label={`Ver tienda: ${storeName}`}
-                >
-                  <span className="truncate">{storeName}</span>
-                </Link>
-              ) : (
-                <span className="block truncate py-0.5 text-xs text-muted-foreground">
-                  {storeName || "Tienda sin nombre"}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hasPrice ? (
+              <>
+                <span className="font-sans text-sm font-semibold leading-5 tracking-tight tabular-nums text-foreground sm:text-[15px]">
+                  {price}
                 </span>
-              )}
-            </div>
-          )}
-
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span
-              aria-hidden
-              className={cn(
-                "h-1.5 w-1.5 shrink-0 rounded-full",
-                unavailable ? "bg-muted-foreground/60" : "bg-accent",
-              )}
-            />
-            <span>{availability}</span>
-          </p>
+                {discount.hasDiscount && (
+                  <span className="inline-flex items-center rounded bg-[var(--discount-bg)] px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-[var(--discount-fg)]">
+                    -{discount.discountPct}%
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-xs font-medium text-muted-foreground">{price}</span>
+            )}
+          </div>
         </div>
 
-        {unavailable ? (
-          <button
-            type="button"
-            disabled
-            className={cn(
-              "mt-auto w-full rounded-lg border border-border/80 bg-muted/20 font-medium text-muted-foreground",
-              size === "rail"
-                ? "min-h-9 px-2.5 text-xs sm:min-h-10 sm:px-3 sm:text-sm"
-                : "min-h-10 px-3 text-sm",
+        {showStore && storeName && (
+          <div className="mt-1 min-w-0">
+            {product.store_slug ? (
+              <Link
+                href={`/store/${product.store_slug}`}
+                className="relative z-10 inline-flex max-w-full items-center text-[11px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+                aria-label={`Ver tienda: ${storeName}`}
+              >
+                <span className="truncate">{storeName}</span>
+              </Link>
+            ) : (
+              <span className="block truncate text-[11px] text-muted-foreground">
+                {storeName}
+              </span>
             )}
-          >
-            {availability}
-          </button>
-        ) : (
-          <AddToListButton
+          </div>
+        )}
+
+        <div className="relative z-20 mt-auto pt-2.5">
+          <CardQuantityControl
             productId={product.id}
             productTitle={product.title}
             storeSlug={product.store_slug}
-            className={cn(
-              "catalog-add relative z-10 mt-auto w-full rounded-lg! border-accent! bg-accent! font-sans! font-semibold! tracking-normal! text-accent-foreground! normal-case! shadow-sm transition-colors hover:bg-accent/90! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-              size === "rail"
-                ? "min-h-9 px-2.5! py-1.5! text-xs! sm:min-h-10 sm:px-3.5! sm:py-2! sm:text-sm!"
-                : "min-h-10 px-3.5! py-2! text-sm!",
-            )}
+            stock={product.stock}
+            unavailable={unavailable}
+            unavailableLabel={unavailableLabel}
+            variant="card"
           />
-        )}
+        </div>
       </div>
     </article>
   )
@@ -190,12 +166,11 @@ export function ProductTileSkeleton({
 }) {
   return (
     <div aria-hidden data-size={size} className={cn("flex h-full flex-col motion-safe:animate-pulse", className)}>
-      <div className="aspect-square rounded-xl bg-secondary/50" />
-      <div className="mt-3 h-4 w-4/5 rounded-md bg-secondary" />
-      <div className="mt-1.5 h-4 w-3/5 rounded-md bg-secondary/60" />
-      <div className="mt-2 h-5 w-1/2 rounded-md bg-secondary" />
-      <div className="mt-2.5 h-3.5 w-2/5 rounded-md bg-secondary/60" />
-      <div className="mt-3 h-10 rounded-lg bg-secondary" />
+      <div className="aspect-[4/3] rounded-xl bg-secondary/50" />
+      <div className="mt-2 h-3.5 w-4/5 rounded bg-secondary" />
+      <div className="mt-1 h-3.5 w-3/5 rounded bg-secondary/60" />
+      <div className="mt-2 h-4 w-1/2 rounded bg-secondary" />
+      <div className="mt-2.5 h-8 rounded-md bg-secondary" />
     </div>
   )
 }

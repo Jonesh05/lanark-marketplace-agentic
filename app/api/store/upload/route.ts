@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
@@ -8,9 +8,10 @@ export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
 const STORE_ASSETS_BUCKET = "store-assets"
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 // 2 MB
+const MAX_BRAND_UPLOAD_BYTES = 2 * 1024 * 1024 // 2 MB
+const MAX_PRODUCT_UPLOAD_BYTES = 5 * 1024 * 1024 // 5 MB
 
-const UploadKindSchema = z.enum(["logo", "banner"])
+const UploadKindSchema = z.enum(["logo", "banner", "product"])
 
 type VerifiedImageFormat = {
   mime: "image/png" | "image/jpeg" | "image/webp"
@@ -61,7 +62,7 @@ async function ensureStoreAssetsBucket(admin: ReturnType<typeof createAdminClien
   if (existing) return
   await admin.storage.createBucket(STORE_ASSETS_BUCKET, {
     public: true,
-    fileSizeLimit: MAX_UPLOAD_BYTES,
+    fileSizeLimit: MAX_PRODUCT_UPLOAD_BYTES,
     allowedMimeTypes: ["image/png", "image/jpeg", "image/webp"],
   })
 }
@@ -89,7 +90,7 @@ export async function POST(req: Request) {
 
     if (profile?.role !== "shopkeeper") {
       return NextResponse.json(
-        { ok: false, error: "Solo cuentas de comercio pueden subir logos y banners." },
+        { ok: false, error: "Solo cuentas de comercio pueden subir imágenes de tienda y catálogo." },
         { status: 403, headers: { "Cache-Control": "no-store" } },
       )
     }
@@ -98,7 +99,7 @@ export async function POST(req: Request) {
     const kindParsed = UploadKindSchema.safeParse(formData.get("kind"))
     if (!kindParsed.success) {
       return NextResponse.json(
-        { ok: false, error: "Tipo de archivo inválido (usa logo o banner)." },
+        { ok: false, error: "Tipo de archivo inválido (usa logo, banner o product)." },
         { status: 400, headers: { "Cache-Control": "no-store" } },
       )
     }
@@ -111,9 +112,16 @@ export async function POST(req: Request) {
       )
     }
 
-    if (file.size > MAX_UPLOAD_BYTES) {
+    const maxBytes = kindParsed.data === "product" ? MAX_PRODUCT_UPLOAD_BYTES : MAX_BRAND_UPLOAD_BYTES
+    if (file.size > maxBytes) {
       return NextResponse.json(
-        { ok: false, error: "La imagen supera el límite de 2 MB." },
+        {
+          ok: false,
+          error:
+            kindParsed.data === "product"
+              ? "La imagen supera el límite de 5 MB."
+              : "La imagen supera el límite de 2 MB.",
+        },
         { status: 400, headers: { "Cache-Control": "no-store" } },
       )
     }
@@ -130,7 +138,7 @@ export async function POST(req: Request) {
     const admin = createAdminClient()
     await ensureStoreAssetsBucket(admin)
 
-    const objectPath = `${user.id}/${kindParsed.data}-${Date.now()}-${randomBytes(4).toString("hex")}.${detected.ext}`
+    const objectPath = `${user.id}/${kindParsed.data}-${randomUUID()}.${detected.ext}`
     const { error: uploadErr } = await admin.storage
       .from(STORE_ASSETS_BUCKET)
       .upload(objectPath, bytes, {

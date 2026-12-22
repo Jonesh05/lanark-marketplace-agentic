@@ -3,20 +3,21 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { createRouteHandlerClient } from '@/lib/supabase/route'
 import { productUnitPriceWeiStr } from '@/lib/pricing'
+import { evaluateCartQuantity, MAX_CART_LINE_QUANTITY } from '@/domain/value-objects/cart-quantity'
 
 export const runtime = 'nodejs'
 
 // Persistent wholesale cart backed by carts + cart_items (price snapshot at
 // add-time; prices are final, no negotiation). The response shape stays
-// {ok, items|item} so existing UI (AddToListButton, shopping-list.tsx) works.
+// {ok, items|item} so existing UI (CardQuantityControl, shopping-list.tsx) works.
 
 const BodyAdd = z.object({
   product_id: z.string().uuid(),
-  quantity: z.number().int().min(1).max(100000),
+  quantity: z.number().int().min(1).max(MAX_CART_LINE_QUANTITY),
 })
 const BodyUpdate = z.object({
   id: z.string().uuid(),
-  quantity: z.number().int().min(1).max(100000),
+  quantity: z.number().int().min(0).max(MAX_CART_LINE_QUANTITY),
 })
 const BodyDelete = z.object({ id: z.string().uuid() })
 
@@ -65,26 +66,26 @@ async function openCartId(
 
 export async function GET() {
   try {
-    const { supabase } = await createRouteHandlerClient()
+    const { supabase, createResponse } = await createRouteHandlerClient()
     const { data: userRes, error: authError } = await supabase.auth.getUser()
     const user = userRes.user
     if (authError || !user)
-      return NextResponse.json({ ok: true, authenticated: false, items: [] })
+      return createResponse({ ok: true, authenticated: false, items: [] })
 
     const cart = await findOpenCartId(supabase, user.id)
-    if (cart.error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
-    if (!cart.id) return NextResponse.json({ ok: true, authenticated: true, items: [] })
+    if (cart.error) return createResponse({ ok: false, error: GENERIC }, { status: 500 })
+    if (!cart.id) return createResponse({ ok: true, authenticated: true, items: [] })
 
     const { data, error } = await supabase
       .from('cart_items')
       .select(
-        '*, products(title, image_url, thumbnail_url, price_cop)',
+        '*, products(title, image_url, thumbnail_url, price_cents, currency, stock, active, store_id, shopkeeper_id)',
       )
       .eq('cart_id', cart.id)
       .order('created_at', { ascending: false })
 
-    if (error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
-    return NextResponse.json({ ok: true, authenticated: true, items: data ?? [] })
+    if (error) return createResponse({ ok: false, error: GENERIC }, { status: 500 })
+    return createResponse({ ok: true, authenticated: true, items: data ?? [] })
   } catch {
     return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
   }
@@ -132,7 +133,18 @@ export async function POST(req: NextRequest) {
     )
       return NextResponse.json({ ok: false, error: 'Este producto no tiene un precio válido.' }, { status: 409 })
     if (product.stock < quantity)
-      return NextResponse.json({ ok: false, error: 'No hay suficiente stock.' }, { status: 409 })
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'insufficient_stock',
+          availableStock: Math.max(0, Math.floor(product.stock)),
+          error:
+            product.stock <= 0
+              ? 'Este producto está agotado.'
+              : `Solo hay ${product.stock} ${product.stock === 1 ? 'unidad disponible' : 'unidades disponibles'}.`,
+        },
+        { status: 409 },
+      )
 
     const rawPriceUSDM = product.price_USDM ?? product.price_cusd ?? null
     let unitWei = '0'
@@ -166,12 +178,29 @@ export async function POST(req: NextRequest) {
       .maybeSingle<{ id: string; quantity: number }>()
 
     if (existing?.id) {
-      const nextQty = Math.min(existing.quantity + quantity, product.stock)
+      const decision = evaluateCartQuantity({
+        requested: existing.quantity + quantity,
+        availableStock: product.stock,
+        mode: 'clamp',
+      })
+      if (decision.kind !== 'set') {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'insufficient_stock',
+            availableStock: decision.kind === 'rejected' ? decision.availableStock : 0,
+            error: 'No hay suficiente stock.',
+          },
+          { status: 409 },
+        )
+      }
+      const nextQty = decision.quantity
       const nowIso = new Date().toISOString()
       const { data, error } = await supabase
         .from('cart_items')
         .update({
           quantity: nextQty,
+          unit_price_cents: product.price_cents,
           unit_price_USDM_wei: unitWei,
           updated_at: nowIso,
         })
@@ -184,6 +213,7 @@ export async function POST(req: NextRequest) {
             .from('cart_items')
             .update({
               quantity: nextQty,
+              unit_price_cents: product.price_cents,
               unit_price_cusd_wei: unitWei,
               updated_at: nowIso,
             })
@@ -191,11 +221,21 @@ export async function POST(req: NextRequest) {
             .select()
             .single()
           if (fallbackErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
-          return NextResponse.json({ ok: true, item: fallbackData })
+          return NextResponse.json({
+            ok: true,
+            item: fallbackData,
+            availableStock: decision.availableStock,
+            clamped: decision.clamped,
+          })
         }
         return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
       }
-      return NextResponse.json({ ok: true, item: data })
+      return NextResponse.json({
+        ok: true,
+        item: data,
+        availableStock: decision.availableStock,
+        clamped: decision.clamped,
+      })
     }
 
     const baseInsert = {
@@ -230,7 +270,11 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
     }
-    return NextResponse.json({ ok: true, item: data })
+      return NextResponse.json({
+        ok: true,
+        item: data,
+        availableStock: product.stock,
+      })
   } catch {
     return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
   }
@@ -244,20 +288,116 @@ export async function PUT(req: NextRequest) {
     const { id, quantity } = parsed.data
 
     const { supabase } = await createRouteHandlerClient()
-    const { data: userRes } = await supabase.auth.getUser()
+    const { data: userRes, error: authError } = await supabase.auth.getUser()
     const user = userRes.user
-    if (!user)
+    if (authError || !user)
       return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
-    // RLS already scopes cart_items to the owner's carts.
+    if (quantity === 0) {
+      const { error: delErr } = await supabase.from('cart_items').delete().eq('id', id)
+      if (delErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+      return NextResponse.json({ ok: true, removed: true })
+    }
+
+    // Fetch existing cart line (RLS scopes to caller's cart) to validate against live product stock.
+    const { data: currentItem, error: itemErr } = await supabase
+      .from('cart_items')
+      .select('id, product_id')
+      .eq('id', id)
+      .maybeSingle<{ id: string; product_id: string }>()
+    if (itemErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+    if (!currentItem) {
+      return NextResponse.json({ ok: false, error: 'Producto no encontrado en tu carrito.' }, { status: 404 })
+    }
+
+    const { data: product, error: prodErr } = await supabase
+      .from('products')
+      .select('*')
+      .eq('id', currentItem.product_id)
+      .maybeSingle<ProductRow>()
+    if (prodErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+    if (!product || !product.active) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'product_unavailable',
+          availableStock: 0,
+          error: 'Este producto ya no está disponible.',
+        },
+        { status: 409 },
+      )
+    }
+
+    const decision = evaluateCartQuantity({
+      requested: quantity,
+      availableStock: product.stock,
+      mode: 'strict',
+    })
+    if (decision.kind === 'rejected') {
+      const msg =
+        decision.reason === 'out_of_stock'
+          ? 'Este producto está agotado.'
+          : `Solo hay ${decision.availableStock} ${decision.availableStock === 1 ? 'unidad disponible' : 'unidades disponibles'}.`
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'insufficient_stock',
+          availableStock: decision.availableStock,
+          error: msg,
+        },
+        { status: 409 },
+      )
+    }
+
+    const rawPriceUSDM = product.price_USDM ?? product.price_cusd ?? null
+    let unitWei = '0'
+    try {
+      unitWei = productUnitPriceWeiStr(product.price_cents, product.currency, rawPriceUSDM)
+    } catch {
+      unitWei = '0'
+    }
+    if (unitWei === '0') {
+      return NextResponse.json(
+        { ok: false, error: 'Este producto no tiene un precio de liquidación válido.' },
+        { status: 409 },
+      )
+    }
+
+    const nowIso = new Date().toISOString()
     const { data, error } = await supabase
       .from('cart_items')
-      .update({ quantity, updated_at: new Date().toISOString() })
+      .update({
+        quantity: decision.kind === 'set' ? decision.quantity : quantity,
+        unit_price_cents: product.price_cents,
+        unit_price_USDM_wei: unitWei,
+        updated_at: nowIso,
+      })
       .eq('id', id)
       .select()
       .single()
-    if (error) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
-    return NextResponse.json({ ok: true, item: data })
+    if (error) {
+      if (error.message.includes('unit_price_USDM_wei')) {
+        const { data: fallbackData, error: fallbackErr } = await supabase
+          .from('cart_items')
+          .update({
+            quantity: decision.kind === 'set' ? decision.quantity : quantity,
+            unit_price_cents: product.price_cents,
+            unit_price_cusd_wei: unitWei,
+            updated_at: nowIso,
+          })
+          .eq('id', id)
+          .select()
+          .single()
+        if (fallbackErr) return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+        return NextResponse.json({
+          ok: true,
+          item: fallbackData,
+          availableStock: product.stock,
+        })
+      }
+      return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
+    }
+    return NextResponse.json({ ok: true, item: data, availableStock: product.stock })
   } catch {
     return NextResponse.json({ ok: false, error: GENERIC }, { status: 500 })
   }

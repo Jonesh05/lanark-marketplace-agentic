@@ -332,9 +332,9 @@ describe("header matching", () => {
   })
 
   it("reports unknown and repeated columns instead of using them", () => {
-    const match = matchCatalogHeaders(["Producto", "Proveedor", "nombre", "precio", null, "  ", "stock", "Foto"])
+    const match = matchCatalogHeaders(["Producto", "Proveedor", "nombre", "precio", null, "  ", "stock", "Bodega"])
     assert.deepEqual(match.columns, { nombre: 0, precio: 3, stock: 6 })
-    assert.deepEqual(match.ignored, ["Proveedor", "nombre", "Foto"])
+    assert.deepEqual(match.ignored, ["Proveedor", "nombre", "Bodega"])
   })
 
   it("reads a file whose columns use aliases and a different order", () => {
@@ -352,11 +352,15 @@ describe("header matching", () => {
       sku: "ACE-1L",
       skuGenerated: false,
       priceCents: 1_250_000,
+      discountPercentage: null,
       stock: 4,
       negotiable: false,
       published: true,
       category: null,
+      subcategory: null,
+      seasonTag: null,
       description: null,
+      imageUrl: null,
     })
   })
 
@@ -624,6 +628,7 @@ describe("publication defaults and fixed prices", () => {
       negotiable: false,
       category: null,
       description: null,
+      image_url: null,
       store_id: OWNER.storeId,
     })
   })
@@ -655,10 +660,10 @@ describe("publication defaults and fixed prices", () => {
     assert.match(described.warnings[0], /pasa a borrador/)
   })
 
-  it("never writes images or other columns, and every record has the same keys", () => {
+  it("writes image_url and keeps consistent keys on every upsert record", () => {
     const rows = parseOk(sheet(["P1", "S1", 2800, 1], ["P2", "S2", 2800, 1, "no", "publicado", "Cat", "Desc"])).rows.map((row) => row.data)
     const records = buildCatalogUpsertRecords(planCatalogImport(rows, new Map()), OWNER)
-    const keys = ["active", "category", "currency", "description", "negotiable", "price_USDM", "price_cents", "shopkeeper_id", "sku", "stock", "store_id", "title"]
+    const keys = ["active", "category", "currency", "description", "image_url", "negotiable", "price_USDM", "price_cents", "shopkeeper_id", "sku", "stock", "store_id", "title"]
     for (const record of records) assert.deepEqual(Object.keys(record).sort(), keys)
 
     assert.throws(
@@ -828,11 +833,15 @@ describe("file type detection", () => {
       sku: "PINA-1",
       skuGenerated: false,
       priceCents: 1_250_050,
+      discountPercentage: null,
       stock: 3,
       negotiable: false,
       published: true,
       category: "Enlatados",
+      subcategory: null,
+      seasonTag: null,
       description: "Lata de 500 g; almíbar ligero",
+      imageUrl: null,
     })
     assert.equal(result.rows[0].warnings.length, 1)
     assert.equal(result.rows[1].data.sku, "NAME-CRIOLLO")
@@ -925,7 +934,25 @@ describe("validateImportRows", () => {
     assert.equal(result.ok, true)
     assert.deepEqual(result.rows.map((row) => row.errors.length > 0), [true, true, true, true, true, true, true, true, true, false])
     assert.equal(result.valid.length, 1)
-    assert.deepEqual(Object.keys(result.valid[0]).sort(), Object.keys(good()).sort())
+    assert.deepEqual(
+      Object.keys(result.valid[0]).sort(),
+      [
+        "category",
+        "description",
+        "discountPercentage",
+        "imageUrl",
+        "name",
+        "negotiable",
+        "priceCents",
+        "published",
+        "rowNumber",
+        "seasonTag",
+        "sku",
+        "skuGenerated",
+        "stock",
+        "subcategory",
+      ],
+    )
     for (const row of result.rows) {
       for (const message of row.errors) assert.doesNotMatch(message, /Invalid|expected|Too (small|big)/)
     }
@@ -1086,7 +1113,7 @@ const plainSheet = (templateSheet) => templateSheet.data.map((row) => row.map(pl
 
 describe("example files", () => {
   it("imports the new CSV template without a negotiation column, with explicit drafts/publication", async () => {
-    const csv = buildCatalogTemplateCsv() + 'Arroz;A1;"12.500,50";3;publicado;;\r\nPanela;P1;6500;2;borrador;;\r\n'
+    const csv = buildCatalogTemplateCsv() + 'Arroz;A1;"12.500,50";;3;publicado;;;;;\r\nPanela;P1;6500;;2;borrador;;;;;\r\n'
     const result = await parseCatalogFile(fileOf("productos.csv", new Uint8Array(Buffer.from(csv, "utf8"))))
     assert.equal(result.ok, true)
     assert.deepEqual(result.ignoredColumns, [])
@@ -1097,8 +1124,20 @@ describe("example files", () => {
     ])
   })
 
-  it("uses exactly the agreed column titles, optional ones last", () => {
-    assert.deepEqual([...CATALOG_TEMPLATE_HEADERS], ["nombre", "sku", "precio", "stock", "estado", "categoria", "descripcion"])
+  it("uses exactly the agreed column titles including discounts, taxonomy and image_url", () => {
+    assert.deepEqual([...CATALOG_TEMPLATE_HEADERS], [
+      "nombre",
+      "sku",
+      "precio",
+      "descuento_porcentaje",
+      "stock",
+      "estado",
+      "categoria",
+      "subcategoria",
+      "temporada",
+      "descripcion",
+      "imagen_url",
+    ])
   })
 
   it("builds Productos (titles only), Ejemplo (three rows) and Instrucciones", () => {
@@ -1163,18 +1202,18 @@ describe("xlsx round trip", () => {
 
       const sheets = buildCatalogTemplateSheets()
       sheets[0].data.push(
-        ["Arroz blanco 500 g", "ARROZ-500", 2800, 40, "publicado", "Granos", "Bolsa de 500 gramos."],
-        ["Piña en almíbar", null, "12.500,50", 3, null, null, null],
-        [null, null, null, null, null, null, null],
-        ["  =SUM(A1)", "X1", 1000, 1, null, null, null],
-        ["Jabón de coco", "JABON.COCO_1", 3200.5, 0, "borrador", null, "Barra de 300 g\npara ropa"],
+        ["Arroz blanco 500 g", "ARROZ-500", 2800, null, 40, "publicado", "Granos", "Arroz", null, "Bolsa de 500 gramos.", "https://cdn.ejemplo.com/arroz.jpg"],
+        ["Piña en almíbar", null, "12.500,50", 15, 3, null, null, null, "Navidad", null, null],
+        [null, null, null, null, null, null, null, null, null, null, null],
+        ["  =SUM(A1)", "X1", 1000, null, 1, null, null, null, null, null, null],
+        ["Jabón de coco", "JABON.COCO_1", 3200.5, null, 0, "borrador", null, null, null, "Barra de 300 g\npara ropa", null],
       )
       const buffer = await writeXlsxFile(sheets).toBuffer()
       assert.equal(buffer[0], 0x50)
       assert.equal(buffer[1], 0x4b)
-      assert.equal(detectCatalogFileKind("productos-lanark.xlsx", buffer.subarray(0, 8)), "xlsx")
+      assert.equal(detectCatalogFileKind("plantilla-catalogo-lanark.xlsx", buffer.subarray(0, 8)), "xlsx")
 
-      const result = await parseCatalogFile(fileOf("productos-lanark.xlsx", new Uint8Array(buffer)), {
+      const result = await parseCatalogFile(fileOf("plantilla-catalogo-lanark.xlsx", new Uint8Array(buffer)), {
         readXlsx: (data) => readSheet(Buffer.from(data), { trim: false }),
       })
       assert.equal(result.ok, true)
@@ -1186,14 +1225,20 @@ describe("xlsx round trip", () => {
         sku: "ARROZ-500",
         skuGenerated: false,
         priceCents: 280_000,
+        discountPercentage: null,
         stock: 40,
         negotiable: false,
         published: true,
         category: "Granos",
+        subcategory: "Arroz",
+        seasonTag: null,
         description: "Bolsa de 500 gramos.",
+        imageUrl: "https://cdn.ejemplo.com/arroz.jpg",
       })
       assert.equal(result.rows[1].data.sku, "PINA-EN-ALMIBAR")
       assert.equal(result.rows[1].data.priceCents, 1_250_050)
+      assert.equal(result.rows[1].data.discountPercentage, 15)
+      assert.equal(result.rows[1].data.seasonTag, "Navidad")
       assert.equal(result.rows[2].data, null)
       assert.match(result.rows[2].errors[0], /no puede empezar con =/)
       assert.equal(result.rows[3].data.priceCents, 320_050)
@@ -1537,17 +1582,17 @@ describe("commitCatalogImport", () => {
       {
         shopkeeper_id: OWNER.shopkeeperId, sku: "ARROZ-500", title: "Arroz blanco 500 g", price_cents: 290_000, currency: "COP",
         price_USDM: canonicalCopPrice(290_000),
-        stock: 35, active: true, negotiable: false, category: "Granos", description: "Bolsa de 500 gramos.", store_id: OWNER.storeId,
+        stock: 35, active: true, negotiable: false, category: "Granos", description: "Bolsa de 500 gramos.", image_url: null, store_id: OWNER.storeId,
       },
       {
         shopkeeper_id: OWNER.shopkeeperId, sku: "PANELA-2U", title: "Panela por 2 unidades", price_cents: 650_000, currency: "COP",
         price_USDM: canonicalCopPrice(650_000),
-        stock: 25, active: true, negotiable: false, category: "Despensa", description: "Dos panelas.", store_id: OWNER.storeId,
+        stock: 25, active: true, negotiable: false, category: "Despensa", description: "Dos panelas.", image_url: null, store_id: OWNER.storeId,
       },
       {
         shopkeeper_id: OWNER.shopkeeperId, sku: "HUEVOS-AA-POR-30", title: "Huevos AA por 30", price_cents: 1_850_000, currency: "COP",
         price_USDM: canonicalCopPrice(1_850_000),
-        stock: 12, active: false, negotiable: false, category: null, description: null, store_id: OWNER.storeId,
+        stock: 12, active: false, negotiable: false, category: null, description: null, image_url: null, store_id: OWNER.storeId,
       },
     ])
 

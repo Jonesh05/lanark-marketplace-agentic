@@ -141,7 +141,7 @@ export function AgentPulse() {
       <span
         className={`block h-1.5 w-1.5 rounded-full transition-all ${
           glow
-            ? "bg-accent shadow-[0_0_12px_2px_oklch(0.84_0.18_142_/_0.6)]"
+            ? "bg-accent"
             : last
               ? "bg-accent"
               : "bg-muted-foreground/40"

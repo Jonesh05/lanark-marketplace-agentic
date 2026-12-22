@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { createRouteHandlerClient } from "@/lib/supabase/route"
+import { productUnitPriceWeiStr } from "@/lib/pricing"
 import { keccak256, stringToBytes } from "viem"
 
 export const runtime = 'nodejs'
@@ -8,9 +9,8 @@ export const runtime = 'nodejs'
 const Body = z.object({
   product_id: z.string().uuid(),
   quantity: z.coerce.number().int().min(1).max(10000).default(1),
-  // Price in USDM wei (18 decimals) as a decimal string — wei can exceed the
-  // JS safe-integer range, so it is never a number on the wire.
-  unit_price_USDM_wei: z.string().regex(/^\d{1,30}$/),
+  // Optional legacy client hint (ignored for pricing; server always derives authoritative wei).
+  unit_price_USDM_wei: z.string().regex(/^\d{1,30}$/).optional(),
   intent_text: z.string().min(1).max(2000),
   address_hash: z.string().min(1).max(200),
   // TTL for the purchase-execution flash; default 15 minutes.
@@ -25,7 +25,7 @@ export async function POST(req: Request) {
     } catch {
       return NextResponse.json({ ok: false, error: "Invalid request payload" }, { status: 400 })
     }
-    const { product_id, quantity, unit_price_USDM_wei, intent_text, address_hash, ttl_seconds } = parsed
+    const { product_id, quantity, intent_text, address_hash, ttl_seconds } = parsed
 
     const { supabase, createResponse } = await createRouteHandlerClient()
 
@@ -37,18 +37,43 @@ export async function POST(req: Request) {
     const user = userData?.user
     if (!user) return createResponse({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
-    // Verify the product exists, is active, and has enough stock before
-    // capturing a purchase intent. Prevents PEFs for missing/inactive listings.
+    // Verify the product exists, is active, has enough stock, and derive the
+    // authoritative unit price strictly from DB (never trust client-supplied wei).
     const { data: product, error: prodErr } = await supabase
       .from('products')
-      .select('id, active, stock')
+      .select('id, active, stock, shopkeeper_id, price_cents, currency, price_USDM')
       .eq('id', product_id)
-      .single()
+      .single<{
+        id: string
+        active: boolean
+        stock: number
+        shopkeeper_id: string | null
+        price_cents: number
+        currency: string
+        price_USDM?: number | string | null
+      }>()
     if (prodErr || !product) {
       return createResponse({ ok: false, error: 'Product not found' }, { status: 404 })
     }
+    if (product.shopkeeper_id === user.id) {
+      return createResponse({ ok: false, error: 'Cannot purchase your own listing' }, { status: 403 })
+    }
     if (!product.active || product.stock < quantity) {
       return createResponse({ ok: false, error: 'Product not available' }, { status: 409 })
+    }
+
+    let authoritativeWei = '0'
+    try {
+      authoritativeWei = productUnitPriceWeiStr(
+        product.price_cents,
+        product.currency,
+        product.price_USDM ?? null,
+      )
+    } catch {
+      authoritativeWei = '0'
+    }
+    if (authoritativeWei === '0') {
+      return createResponse({ ok: false, error: 'Product has no valid price' }, { status: 409 })
     }
 
     // Idempotency: an Idempotency-Key maps to a still-pending, unexpired PEF
@@ -82,7 +107,7 @@ export async function POST(req: Request) {
       client_id: user.id,
       product_id,
       quantity,
-      unit_price_USDM_wei,
+      unit_price_USDM_wei: authoritativeWei,
       address_hash: addressHash,
       intent_text,
       status: 'pending',

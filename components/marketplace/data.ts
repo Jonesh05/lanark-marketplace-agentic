@@ -19,6 +19,11 @@ import {
   resolveCategoryFilterTag,
   type MarketplaceCategorySourceRow,
 } from "@/domain/value-objects/marketplace-taxonomy"
+import {
+  HOME_RAIL_PREVIEW_LIMIT,
+  isStorePubliclyActive,
+  partitionHomeStorePreviews,
+} from "@/domain/value-objects/store-visibility"
 import { getLocationAdapter } from "@/infrastructure/adapters/location"
 import { SupabaseTerritoryAdapter } from "@/infrastructure/adapters/territory/supabase-territory.adapter"
 import type { DiscoveryFilter, DiscoveryProduct } from "./discovery"
@@ -39,6 +44,7 @@ type ExtendedDiscoveryStoreRow = DiscoveryStoreRow & {
   department_code?: string | null
   municipality_code?: string | null
   kyc_status?: string | null
+  onboarding_stage?: string | null
 }
 
 type CategoryQueryMode =
@@ -54,6 +60,7 @@ type CategoryQueryMode =
 export type MarketplaceData = {
   items: DiscoveryProduct[]
   stores: HeroStore[]
+  storeTotals?: Record<string, number>
   categories: Array<{
     key?: string
     name: string
@@ -498,20 +505,34 @@ export async function fetchMarketplaceData(filter: DiscoveryFilter): Promise<Mar
       const extended = await supabase
         .from("stores")
         .select(
-          "id, owner_id, name, slug, country, country_code, city, department_code, municipality_code, kyc_status, business_rubro, business_category, logo_url",
+          "id, owner_id, name, slug, country, country_code, city, department_code, municipality_code, kyc_status, onboarding_stage, business_rubro, business_category, logo_url",
         )
         .eq("active", true)
         .order("name", { ascending: true })
         .limit(STORE_QUERY_LIMIT)
 
       if (extended.error && MISSING_COLUMN_CODES.has(extended.error.code)) {
-        const legacy = await supabase
+        const withoutStage = await supabase
           .from("stores")
-          .select("id, owner_id, name, slug, country, city, business_rubro, business_category, logo_url")
+          .select(
+            "id, owner_id, name, slug, country, country_code, city, department_code, municipality_code, kyc_status, business_rubro, business_category, logo_url",
+          )
           .eq("active", true)
           .order("name", { ascending: true })
           .limit(STORE_QUERY_LIMIT)
-        return { data: legacy.data as DiscoveryStoreRow[] | null, error: legacy.error }
+        if (!withoutStage.error) {
+          return { data: withoutStage.data as DiscoveryStoreRow[] | null, error: null }
+        }
+        if (MISSING_COLUMN_CODES.has(withoutStage.error.code)) {
+          const legacy = await supabase
+            .from("stores")
+            .select("id, owner_id, name, slug, country, city, business_rubro, business_category, logo_url")
+            .eq("active", true)
+            .order("name", { ascending: true })
+            .limit(STORE_QUERY_LIMIT)
+          return { data: legacy.data as DiscoveryStoreRow[] | null, error: legacy.error }
+        }
+        return { data: withoutStage.data as DiscoveryStoreRow[] | null, error: withoutStage.error }
       }
 
       return { data: extended.data as DiscoveryStoreRow[] | null, error: extended.error }
@@ -522,7 +543,10 @@ export async function fetchMarketplaceData(filter: DiscoveryFilter): Promise<Mar
       return undefined
     })
 
-    const initialCatalogPromise = filter.category
+    const isUnfilteredHome =
+      !rawQuery && !filter.category && !filter.store
+
+    const initialCatalogPromise = filter.category || isUnfilteredHome
       ? null
       : buildPrimaryCatalogQuery(
           supabase,
@@ -541,9 +565,7 @@ export async function fetchMarketplaceData(filter: DiscoveryFilter): Promise<Mar
     ])
 
     const allStoreRows = (storeResult.data ?? []) as ExtendedDiscoveryStoreRow[]
-    const storeRows = allStoreRows.filter(
-      (store) => !store.kyc_status || store.kyc_status === "verified",
-    )
+    const storeRows = allStoreRows.filter((store) => isStorePubliclyActive(store))
     const storeById = new Map(storeRows.map((store) => [store.id, store]))
     const storeByOwnerId = new Map(
       storeRows
@@ -593,8 +615,63 @@ export async function fetchMarketplaceData(filter: DiscoveryFilter): Promise<Mar
     let catalogRows: Product[] = []
     let catalogTotal = 0
     let catalogError = false
+    let storeTotals: Record<string, number> = {}
 
-    if (categoryMode.kind === "js_filter") {
+    if (isUnfilteredHome) {
+      // Fair multi-store preview on "/": max HOME_RAIL_PREVIEW_LIMIT (10) items per
+      // merchant so no single store monopolizes "/" and clicking any store opens /store/[slug].
+      const homeView = await supabase
+        .from("public_home_store_products")
+        .select("*")
+        .order("rating", { ascending: false, nullsFirst: false })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .limit(400)
+
+      if (!homeView.error && Array.isArray(homeView.data)) {
+        const rows = homeView.data as Array<Product & { store_total_products?: number | null }>
+        catalogRows = rows
+        const seenTotals = new Map<string, number>()
+        for (const row of rows) {
+          const key = row.store_slug?.trim() || "__unlinked__"
+          const totalForStore =
+            typeof row.store_total_products === "number" && row.store_total_products > 0
+              ? row.store_total_products
+              : (seenTotals.get(key) ?? 0) + 1
+          seenTotals.set(key, Math.max(seenTotals.get(key) ?? 0, totalForStore))
+        }
+        storeTotals = Object.fromEntries(seenTotals.entries())
+        catalogTotal = Array.from(seenTotals.values()).reduce((sum, n) => sum + n, 0)
+        catalogError = false
+      } else {
+        // Pre-migration fallback: scan public_catalog boundedly and partition per store in memory.
+        const scanned: Product[] = []
+        let scanError = false
+        let totalCount = 0
+        for (let offset = 0; offset < 1000; offset += 500) {
+          const page = await supabase
+            .from("public_catalog")
+            .select("*", { count: "exact" })
+            .order("rating", { ascending: false, nullsFirst: false })
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(offset, offset + 499)
+          if (page.error) {
+            scanError = true
+            break
+          }
+          if (typeof page.count === "number") totalCount = page.count
+          const batch = (page.data ?? []) as Product[]
+          scanned.push(...batch)
+          if (batch.length < 500) break
+        }
+        const partitioned = partitionHomeStorePreviews(scanned, HOME_RAIL_PREVIEW_LIMIT)
+        catalogRows = partitioned.items
+        storeTotals = partitioned.storeTotals
+        catalogTotal = totalCount || scanned.length
+        catalogError = scanError
+      }
+    } else if (categoryMode.kind === "js_filter") {
       // Mixed explicit categories + category:null store-rubro fallback. Read
       // complete deterministic candidate sets, then apply the taxonomy in JS
       // so the total is the true filtered count rather than a 200-row sample.
@@ -756,6 +833,7 @@ export async function fetchMarketplaceData(filter: DiscoveryFilter): Promise<Mar
     return {
       items,
       stores: heroStores,
+      storeTotals,
       categories: visibleTags.map((tag) => ({
         key: tag.key,
         name: tag.name,

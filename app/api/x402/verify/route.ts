@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { z } from "zod"
 import { type Address, type Hex } from "viem"
 import { createAdminClient } from "@/lib/supabase/admin"
+import { createClient } from "@/lib/supabase/server"
 import { parsePaymentHeader } from "@/lib/x402"
 import {
   readEscrowState,
@@ -80,6 +81,18 @@ export async function POST(req: Request) {
     const supabase = createAdminClient()
 
     if (orderId) {
+      const userClient = await createClient()
+      const {
+        data: { user },
+        error: authError,
+      } = await userClient.auth.getUser()
+      if (authError || !user) {
+        return NextResponse.json(
+          { ok: false, error: "unauthorized", message: "Debes iniciar sesión para verificar esta orden." },
+          { status: 401 },
+        )
+      }
+
       const { data: order, error } = await supabase
         .from("orders")
         .select(
@@ -90,6 +103,13 @@ export async function POST(req: Request) {
 
       if (error || !order) {
         return NextResponse.json({ ok: false, error: "order_not_found" }, { status: 404 })
+      }
+
+      if (order.client_id !== user.id && order.shopkeeper_id !== user.id) {
+        return NextResponse.json(
+          { ok: false, error: "forbidden", message: "No tienes permiso para consultar esta orden." },
+          { status: 403 },
+        )
       }
 
       const activeTxHash = txHash ?? order.deposit_tx_hash ?? order.tx_hash
@@ -139,8 +159,19 @@ export async function POST(req: Request) {
       )
     }
 
-    // Bare txHash verification
+    // Bare txHash verification — requires an authenticated session to prevent unauthenticated RPC amplification
     if (txHash) {
+      const userClient = await createClient()
+      const {
+        data: { user },
+        error: authError,
+      } = await userClient.auth.getUser()
+      if (authError || !user) {
+        return NextResponse.json(
+          { ok: false, error: "unauthorized", message: "Debes iniciar sesión para verificar transacciones." },
+          { status: 401 },
+        )
+      }
       try {
         const client = publicClient()
         const receipt = await client.getTransactionReceipt({ hash: txHash as Hex })
@@ -162,8 +193,9 @@ export async function POST(req: Request) {
           { status: isSuccess ? 200 : 422 },
         )
       } catch (err) {
+        console.error("[x402/verify] receipt query failed:", err)
         return NextResponse.json(
-          { ok: false, error: "receipt_query_failed", details: err instanceof Error ? err.message : String(err) },
+          { ok: false, error: "receipt_query_failed" },
           { status: 500 },
         )
       }
@@ -173,7 +205,7 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("[x402/verify] error:", err)
     return NextResponse.json(
-      { ok: false, error: "internal_error", details: err instanceof Error ? err.message : String(err) },
+      { ok: false, error: "internal_error" },
       { status: 500 },
     )
   }

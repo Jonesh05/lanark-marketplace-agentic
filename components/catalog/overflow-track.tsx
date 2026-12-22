@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, ArrowRight } from "lucide-react"
 import { cn } from "@/lib/utils"
 
-/** Native scrolling with controls derived from actual overflow, not item count. */
+/** Native horizontal scrolling with quiet floating desktop arrows on hover/focus (zero footer bloat). */
 export function OverflowTrack({
   label,
   className,
@@ -44,14 +44,14 @@ export function OverflowTrack({
     const track = trackRef.current
     if (!track) return
     const cell = track.querySelector<HTMLElement>(".rail-cell")
-    const gap = Number.parseFloat(getComputedStyle(track.firstElementChild ?? track).gap) || 16
-    const step = cell ? cell.getBoundingClientRect().width + gap : track.clientWidth * 0.85
+    const gap = Number.parseFloat(getComputedStyle(track.firstElementChild ?? track).gap) || 12
+    const step = cell ? (cell.getBoundingClientRect().width + gap) * 2 : track.clientWidth * 0.8
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
     track.scrollBy({ left: direction * step, behavior: reduceMotion ? "instant" : "smooth" })
   }
 
   return (
-    <div className={cn("min-w-0", className)}>
+    <div className={cn("group/track relative min-w-0", className)}>
       <div
         ref={trackRef}
         id={id}
@@ -62,35 +62,29 @@ export function OverflowTrack({
       >
         <ul role="list" className="rail-list">{children}</ul>
       </div>
-      {position.overflow && (
-        <div className="flex min-h-11 items-center justify-between gap-4 border-t border-border pt-2">
-          <p className="text-xs text-muted-foreground">
-            <span className="sm:hidden">Desliza para explorar</span>
-            <span className="hidden sm:inline">Explora los productos</span>
-          </p>
-          <div className="hidden gap-2 sm:flex">
-            <button
-              type="button"
-              aria-label={`Productos anteriores: ${label}`}
-              aria-controls={id}
-              disabled={position.start}
-              onClick={() => scroll(-1)}
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-border hover:border-foreground disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <ArrowLeft aria-hidden className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Más productos: ${label}`}
-              aria-controls={id}
-              disabled={position.end}
-              onClick={() => scroll(1)}
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-border hover:border-foreground disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <ArrowRight aria-hidden className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
+
+      {position.overflow && !position.start && (
+        <button
+          type="button"
+          aria-label={`Productos anteriores: ${label}`}
+          aria-controls={id}
+          onClick={() => scroll(-1)}
+          className="absolute left-1 top-[34%] z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-border/80 bg-background/90 text-foreground shadow-sm backdrop-blur-xs transition-opacity sm:flex sm:opacity-0 sm:group-hover/track:opacity-100 sm:focus-visible:opacity-100 hover:border-foreground/50"
+        >
+          <ArrowLeft aria-hidden className="h-4 w-4" />
+        </button>
+      )}
+
+      {position.overflow && !position.end && (
+        <button
+          type="button"
+          aria-label={`Más productos: ${label}`}
+          aria-controls={id}
+          onClick={() => scroll(1)}
+          className="absolute right-1 top-[34%] z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-border/80 bg-background/90 text-foreground shadow-sm backdrop-blur-xs transition-opacity sm:flex sm:opacity-0 sm:group-hover/track:opacity-100 sm:focus-visible:opacity-100 hover:border-foreground/50"
+        >
+          <ArrowRight aria-hidden className="h-4 w-4" />
+        </button>
       )}
     </div>
   )

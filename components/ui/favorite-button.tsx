@@ -39,7 +39,7 @@ export default function FavoriteButton({
       title={label}
       disabled={!fav}
       className={
-        "inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-background/95 text-foreground transition-colors hover:bg-background disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent " +
+        "relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-background/85 text-foreground backdrop-blur-xs transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:bg-background disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent " +
         (className ?? "")
       }
     >
@@ -47,7 +47,7 @@ export default function FavoriteButton({
         aria-hidden
         strokeWidth={1.75}
         className={
-          "h-[1.375rem] w-[1.375rem] transition-colors duration-150 " +
+          "h-4 w-4 transition-colors duration-150 " +
           (active
             ? "fill-accent text-accent"
             : "fill-transparent text-foreground")

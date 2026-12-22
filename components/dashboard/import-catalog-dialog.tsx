@@ -32,6 +32,7 @@ import {
   catalogReviewSentence,
   catalogSavedSentence,
   formatCopCents,
+  isLowResThumbnailUrl,
   parseCatalogFile,
   type CatalogCommitResult,
   type CatalogImportRow,
@@ -40,13 +41,21 @@ import {
   type CatalogReview,
   type CatalogReviewRow,
 } from "@/lib/catalog-import/client"
-import {
-  downloadCatalogTemplateCsv,
-  downloadCatalogTemplateXlsx,
-} from "@/lib/catalog-import/browser"
+import { downloadCatalogTemplateXlsx } from "@/lib/catalog-import/browser"
 
 type Step = "idle" | "parsing" | "validating" | "preview" | "saving" | "success"
-type SavedImport = Extract<CatalogCommitResult, { ok: true }> & { skipped: number }
+type SavedImport = Extract<CatalogCommitResult, { ok: true }> & {
+  skipped: number
+  mediaOptimized?: number
+  mediaLowRes?: number
+  mediaFailed?: number
+}
+
+interface SuggestedImageCandidate {
+  url: string
+  label: string
+  source: "openfoodfacts"
+}
 
 interface PanelParts {
   Title: typeof DialogTitle
@@ -151,32 +160,136 @@ function ErrorRow({ row }: { row: CatalogReviewRow }) {
   )
 }
 
-function ReadyRow({ row }: { row: CatalogReviewRow }) {
+function ReadyRow({
+  row,
+  onSelectImage,
+}: {
+  row: CatalogReviewRow
+  onSelectImage: (rowNumber: number, imageUrl: string) => void
+}) {
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false)
+  const [suggestions, setSuggestions] = useState<SuggestedImageCandidate[] | null>(null)
+  const [suggestionError, setSuggestionError] = useState<string | null>(null)
+
+  const currentImage = row.data?.imageUrl ?? null
+  const needsPhotoHelp = !currentImage || isLowResThumbnailUrl(currentImage)
+
+  async function handleSuggestPhoto() {
+    if (!row.data) return
+    setLoadingSuggestions(true)
+    setSuggestionError(null)
+    try {
+      const res = await fetch("/api/catalog-import/suggest-image", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: row.data.name, sku: row.data.sku }),
+      })
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean
+        candidates?: SuggestedImageCandidate[]
+        error?: string
+      } | null
+      if (!res.ok || !body?.ok) {
+        setSuggestionError(body?.error ?? "No pudimos buscar sugerencias.")
+        return
+      }
+      setSuggestions(body.candidates ?? [])
+      if ((body.candidates ?? []).length === 0) {
+        setSuggestionError("No encontramos fotos sugeridas para este nombre. Puedes subirla al editar el producto.")
+      }
+    } catch {
+      setSuggestionError("Error de red al buscar sugerencias.")
+    } finally {
+      setLoadingSuggestions(false)
+    }
+  }
+
   return (
     <li className="py-3">
-      <div className="flex items-baseline gap-3">
-        <span className={cn(MICRO, "shrink-0")}>Fila {row.rowNumber}</span>
-        <span className="min-w-0 flex-1 truncate font-sans text-sm text-foreground">{row.name}</span>
-        {row.data !== null && (
-          <span className="shrink-0 font-mono text-xs text-foreground">
-            {formatCopCents(row.data.priceCents)}
+      <div className="flex items-start gap-3">
+        {currentImage ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={currentImage}
+            alt=""
+            className="h-10 w-10 shrink-0 rounded border border-border/60 object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-dashed border-border/70 font-mono text-[10px] text-muted-foreground"
+          >
+            IMG
           </span>
         )}
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-3">
+            <span className={cn(MICRO, "shrink-0")}>Fila {row.rowNumber}</span>
+            <span className="min-w-0 flex-1 truncate font-sans text-sm text-foreground">{row.name}</span>
+            {row.data !== null && (
+              <span className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs text-foreground">
+                {formatCopCents(row.data.priceCents)}
+                {row.data.discountPercentage && row.data.discountPercentage > 0 && (
+                  <span className="rounded bg-foreground px-1 py-0.5 text-[10px] font-semibold text-background">
+                    -{row.data.discountPercentage}%
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+            <span className="break-all">{row.sku}</span>
+            {row.skuGenerated && <span className="text-amber-400">SKU automático</span>}
+            {row.data !== null && <span>{row.data.stock} und.</span>}
+            <span>{row.published ? "Publicado" : "Borrador"}</span>
+            <span className={row.status === "nuevo" ? "text-foreground" : undefined}>
+              {row.status === "nuevo" ? "Nuevo" : "Se actualiza"}
+            </span>
+            {needsPhotoHelp && (
+              <button
+                type="button"
+                onClick={() => void handleSuggestPhoto()}
+                disabled={loadingSuggestions}
+                className="font-sans text-xs text-accent underline underline-offset-2 hover:text-accent/80 disabled:opacity-50"
+              >
+                {loadingSuggestions ? "Buscando foto…" : "Sugerir foto"}
+              </button>
+            )}
+          </p>
+          {row.warnings.map((warning) => (
+            <p key={warning} className="mt-1 font-sans text-xs text-amber-400">
+              {warning}
+            </p>
+          ))}
+          {suggestionError && (
+            <p className="mt-1 font-sans text-xs text-muted-foreground">{suggestionError}</p>
+          )}
+          {suggestions && suggestions.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {suggestions.map((cand) => (
+                <button
+                  key={cand.url}
+                  type="button"
+                  onClick={() => {
+                    onSelectImage(row.rowNumber, cand.url)
+                    setSuggestions(null)
+                  }}
+                  title={cand.label}
+                  className="group flex items-center gap-1.5 rounded-md border border-border/70 bg-card/60 p-1 pr-2 text-left transition hover:border-accent"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={cand.url} alt="" className="h-8 w-8 rounded object-cover" />
+                  <span className="max-w-[110px] truncate text-[11px] text-muted-foreground group-hover:text-foreground">
+                    Usar esta
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
-        <span className="break-all">{row.sku}</span>
-        {row.skuGenerated && <span className="text-amber-400">SKU automático</span>}
-        {row.data !== null && <span>{row.data.stock} und.</span>}
-        <span>{row.published ? "Publicado" : "Borrador"}</span>
-        <span className={row.status === "nuevo" ? "text-foreground" : undefined}>
-          {row.status === "nuevo" ? "Nuevo" : "Se actualiza"}
-        </span>
-      </p>
-      {row.warnings.map((warning) => (
-        <p key={warning} className="mt-1 font-sans text-sm text-amber-400">
-          {warning}
-        </p>
-      ))}
     </li>
   )
 }
@@ -225,6 +338,7 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
   const [dragOver, setDragOver] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
+  const [mediaProgress, setMediaProgress] = useState<{ done: number; total: number } | null>(null)
 
   const reading = step === "parsing" || step === "validating"
   const saving = step === "saving"
@@ -254,6 +368,26 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
     setSaved(null)
     setDragOver(false)
     setDownloadError(null)
+    setMediaProgress(null)
+  }
+
+  function handleSelectRowImage(rowNumber: number, imageUrl: string) {
+    setReview((prev) => {
+      if (!prev) return prev
+      const nextReadyRows = prev.readyRows.map((row) =>
+        row.rowNumber === rowNumber && row.data
+          ? {
+              ...row,
+              warnings: row.warnings.filter((w) => !w.includes("miniatura temporal")),
+              data: { ...row.data, imageUrl },
+            }
+          : row,
+      )
+      const nextImportable = prev.importable.map((row) =>
+        row.rowNumber === rowNumber ? { ...row, imageUrl } : row,
+      )
+      return { ...prev, readyRows: nextReadyRows, importable: nextImportable }
+    })
   }
 
   function handleOpenChange(next: boolean) {
@@ -336,7 +470,48 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
         setStep("preview")
         return
       }
-      setSaved({ ...outcome, skipped: review.totals.errores })
+
+      let mediaOptimized = 0
+      let mediaLowRes = 0
+      let mediaFailed = 0
+      const jobs = outcome.pendingMediaJobs ?? []
+      if (jobs.length > 0) {
+        setMediaProgress({ done: 0, total: jobs.length })
+        for (let i = 0; i < jobs.length; i += 10) {
+          const batch = jobs.slice(i, i + 10)
+          try {
+            const ingestRes = await fetch("/api/catalog-import/ingest-media", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                items: batch.map((j) => ({ productId: j.productId, sourceUrl: j.sourceUrl })),
+              }),
+            })
+            const ingestBody = (await ingestRes.json().catch(() => null)) as {
+              ok?: boolean
+              results?: Array<{ status: "optimized" | "low_resolution" | "failed" }>
+            } | null
+            for (const r of ingestBody?.results ?? []) {
+              if (r.status === "optimized") mediaOptimized += 1
+              else if (r.status === "low_resolution") mediaLowRes += 1
+              else mediaFailed += 1
+            }
+          } catch {
+            mediaFailed += batch.length
+          }
+          setMediaProgress({ done: Math.min(i + batch.length, jobs.length), total: jobs.length })
+        }
+        setMediaProgress(null)
+      }
+
+      setSaved({
+        ...outcome,
+        skipped: review.totals.errores,
+        mediaOptimized,
+        mediaLowRes,
+        mediaFailed,
+      })
       setStep("success")
       router.refresh()
     } catch {
@@ -356,19 +531,9 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
       await downloadCatalogTemplateXlsx()
     } catch {
       console.error("[import-catalog] xlsx download failed", { diagnostic: "CAT-TEMPLATE-XLSX" })
-      setDownloadError("No pudimos crear el archivo de Excel. Inténtalo otra vez o descarga el .csv.")
+      setDownloadError("No pudimos crear la plantilla de Excel. Inténtalo otra vez.")
     } finally {
       setDownloading(false)
-    }
-  }
-
-  function handleDownloadCsv() {
-    setDownloadError(null)
-    try {
-      downloadCatalogTemplateCsv()
-    } catch {
-      console.error("[import-catalog] csv download failed", { diagnostic: "CAT-TEMPLATE-CSV" })
-      setDownloadError("No pudimos crear el archivo. Inténtalo otra vez.")
     }
   }
 
@@ -406,10 +571,10 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
   const uploadSteps = (
     <>
       <section className="py-5">
-        <StepHeading number={1} title="Descargar plantilla" />
+        <StepHeading number={1} title="Descargar plantilla en blanco" />
         <p className="mt-2 font-sans text-sm text-muted-foreground">
-          Un producto por fila, con precio fijo en pesos. Usa publicado para vender o borrador
-          para guardar sin mostrarlo. Los nuevos sin estado quedan como borrador.
+          Un solo archivo Excel con la hoja <strong>Productos</strong> en blanco, más pestañas de{" "}
+          <strong>Ejemplo</strong> e <strong>Instrucciones</strong>. Incluye enlaces de foto (optimizados a WebP al guardar), descuentos y subcategorías.
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
           <Button
@@ -424,18 +589,8 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
             ) : (
               <ImportIcon kind="download" />
             )}
-            Descargar plantilla
+            Descargar plantilla (.xlsx)
           </Button>
-          <button
-            type="button"
-            onClick={handleDownloadCsv}
-            className={cn(
-              "rounded-sm font-sans text-sm text-muted-foreground underline underline-offset-4 transition-colors duration-150 hover:text-foreground motion-reduce:transition-none",
-              FOCUS,
-            )}
-          >
-            Versión CSV
-          </button>
         </div>
         {downloadError !== null && (
           <div className="mt-3">
@@ -565,7 +720,7 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
             <h4 className={MICRO}>Listos para guardar · {review.readyRows.length}</h4>
             <ul className="mt-1 divide-y divide-border/60">
               {review.readyRows.map((row) => (
-                <ReadyRow key={row.rowNumber} row={row} />
+                <ReadyRow key={row.rowNumber} row={row} onSelectImage={handleSelectRowImage} />
               ))}
             </ul>
           </section>
@@ -597,6 +752,14 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
             ? "Para poner a la venta un borrador, publícalo desde tu lista de productos."
             : "Ya los puedes ver en tu lista de productos."}
         </p>
+        {((saved.mediaOptimized ?? 0) > 0 || (saved.mediaLowRes ?? 0) > 0 || (saved.mediaFailed ?? 0) > 0) && (
+          <p className="mt-2 font-sans text-sm text-muted-foreground">
+            Fotografías procesadas:{" "}
+            {(saved.mediaOptimized ?? 0) + (saved.mediaLowRes ?? 0)} optimizadas a WebP
+            {(saved.mediaLowRes ?? 0) > 0 ? ` (${saved.mediaLowRes} en baja resolución)` : ""}
+            {(saved.mediaFailed ?? 0) > 0 ? ` · ${saved.mediaFailed} enlaces externos no respondieron` : ""}.
+          </p>
+        )}
         {saved.skipped > 0 && (
           <p className="mt-3 font-sans text-sm text-muted-foreground">
             {plural(
@@ -647,7 +810,11 @@ export function ImportCatalogDialog({ trigger }: ImportCatalogDialogProps) {
               {saving && (
                 <ImportIcon kind="loading" className="animate-spin motion-reduce:animate-none" />
               )}
-              {saving ? "Guardando…" : `Guardar ${importable} ${plural(importable, "producto", "productos")}`}
+              {saving
+                ? mediaProgress
+                  ? `Optimizando fotografías (${mediaProgress.done}/${mediaProgress.total})…`
+                  : "Guardando…"
+                : `Guardar ${importable} ${plural(importable, "producto", "productos")}`}
             </Button>
           ) : (
             <Button type="button" variant="outline" onClick={openFilePicker} className={cn("h-11 w-full sm:h-10 sm:w-auto", QUIET)}>

@@ -123,7 +123,9 @@ export interface PseRampInitiationInput {
   bankCode: string
   bankName: string
   copAmount: number
+  netOrderCop?: number | null
   usdmAmount: number
+  splitReceiverMerchantId?: string | null
   payerEmail: string
   payerDocumentType: "CC" | "CE" | "PPT" | "PASAPORTE"
   payerDocumentNumber: string

@@ -72,17 +72,18 @@ export function DeferredAuthModal() {
         onFocusOutside={(e) => e.preventDefault()}
       >
         <DialogHeader className="gap-2 text-left">
-          <div className="inline-flex w-fit items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-widest text-accent">
-            <ShoppingCart className="h-3 w-3" />
-            <span>Tu compra en LANARK</span>
-          </div>
-          <DialogTitle className="font-serif text-2xl leading-tight tracking-tight text-balance">
+          <DialogTitle className="font-sans text-xl font-semibold leading-tight tracking-tight text-balance">
             {headerTitle}
           </DialogTitle>
           <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
             {intent?.productTitle ? (
               <>
                 Seleccionaste{" "}
+                {intent.quantity > 1 ? (
+                  <span className="font-medium tabular-nums text-foreground">
+                    {intent.quantity} unidades de{" "}
+                  </span>
+                ) : null}
                 <span className="font-medium text-foreground">
                   {intent.productTitle}
                 </span>
@@ -91,7 +92,7 @@ export function DeferredAuthModal() {
             ) : null}
             {isLegacyIntent
               ? "Volverás al producto para consultar su precio y disponibilidad."
-              : "Al confirmar tu acceso, agregaremos el producto a tu carrito. Podrás revisar el total antes de pagar."}
+              : "Al confirmar tu acceso, agregaremos tu selección al carrito para que revises el total antes de pagar."}
           </DialogDescription>
         </DialogHeader>
 
